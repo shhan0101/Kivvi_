@@ -1,0 +1,10 @@
+-r requirements.txt
+numpy
+psycopg[binary]>=3.2
+pgvector
+requests
+kiwipiepy
+sentence-transformers
+torch
+transformers
+accelerate
