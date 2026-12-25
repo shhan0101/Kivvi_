@@ -508,6 +508,36 @@ class Handler(SimpleHTTPRequestHandler):
             body, code = {"error": f"{type(e).__name__}: {str(e)[:200]}"}, 500
         self._json(body, code)
 
+    def _stream_ask(self, body):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "close")
+        self.close_connection = True
+        self.end_headers()
+
+        def send(event):
+            line = json.dumps(event, ensure_ascii=False, default=str) + "\n"
+            self.wfile.write(line.encode("utf-8"))
+            self.wfile.flush()
+
+        try:
+            result = web_chat.ask(body.get("q", ""), body.get("history") or [],
+                                  on_token=lambda piece: send({"delta": piece}))
+            if result.get("error"):
+                send({"error": result["error"]})
+            else:
+                send({"final": with_open_changes(result)})
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
+        except Exception as exc:
+            self.log_error("Chat stream failed (%s)", type(exc).__name__)
+            try:
+                send({"error": "답변을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요."})
+            except ConnectionError:
+                pass
+
     def do_POST(self):  # noqa: N802
         path = urlparse(self.path).path
         if self.review_only and path not in ("/api/edit/review", "/api/edit/save", "/api/edit/delete"):
@@ -524,6 +554,8 @@ class Handler(SimpleHTTPRequestHandler):
             body = json.loads(self.rfile.read(n) or b"{}")
             if not isinstance(body, dict):
                 return self._json({"error": "JSON 객체를 보내 주세요."}, 400)
+            if path == "/api/ask" and self.headers.get("Accept") == "application/x-ndjson":
+                return self._stream_ask(body)
             out = route(body)
             self._json(out, 400 if isinstance(out, dict) and out.get("error") else 200)
         except Exception as e:

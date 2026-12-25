@@ -33,15 +33,30 @@ _lock = threading.Lock()
 _state: dict = {"assistant": None, "error": None, "loading": False}
 
 
-def _request_answer(system: str, user: str) -> str:
+def _request_answer(system: str, user: str, on_token=None) -> str:
     if MODEL.startswith(("gpt-", "solar-")):   # API 모델 (261018 기본 gpt-5.6-luna, 솔라는 solar-…). 보내는 것: 질문과 공개 규정(ALIO) 조문. 폐쇄망 운영은 CHAT_MODEL=로컬 모델
         sys.path.insert(0, str(ROOT / "src"))
         from regcheck.nl import api_chat
-        return THINK.sub("", api_chat(MODEL, [{"role": "system", "content": system}, {"role": "user", "content": user}], 180, 4000)).strip()
-    body ={"model": MODEL, "stream": False, "think": False, "options": {"temperature": 0, "num_ctx": 16384},
+        return THINK.sub("", api_chat(MODEL, [{"role": "system", "content": system}, {"role": "user", "content": user}], 180, 4000, on_token=on_token)).strip()
+    body ={"model": MODEL, "stream": on_token is not None, "think": False, "options": {"temperature": 0, "num_ctx": 16384},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
     req = urllib.request.Request(OLLAMA, json.dumps(body).encode("utf-8"), {"Content-Type": "application/json"})
-    r = json.loads(urllib.request.urlopen(req, timeout=600).read())
+    with urllib.request.urlopen(req, timeout=600) as response:
+        if on_token is not None:
+            from regcheck.nl import stream_answer
+
+            def tokens():
+                for line in response:
+                    event = json.loads(line)
+                    if event.get("error"):
+                        raise RuntimeError("Ollama generation failed")
+                    yield event.get("message", {}).get("content", "")
+                    if event.get("done"):
+                        return
+                raise RuntimeError("Ollama stream interrupted")
+
+            return stream_answer(tokens(), on_token)
+        r = json.loads(response.read())
     return THINK.sub("", r["message"]["content"]).strip()
 
 
@@ -63,9 +78,7 @@ def _load():
                 return _request_answer(system, user)
 
             def _ask_stream(self, system, user, on_token):
-                answer = self._ask(system, user)
-                on_token(answer)
-                return answer
+                return _request_answer(system, user, on_token=on_token)
 
             def verify(self, question, answer, entries):
                 return ([], True) if LOCAL_FAST else super().verify(question, answer, entries)
@@ -164,7 +177,7 @@ def _entry_chunk(e: dict) -> str:
     return cid
 
 
-def ask(question: str, history: list[dict] | None = None) -> dict:
+def ask(question: str, history: list[dict] | None = None, *, on_token=None) -> dict:
     question = (question or "").strip()
     if not question:
         return {"error": "질문이 비어 있습니다"}
@@ -178,7 +191,7 @@ def ask(question: str, history: list[dict] | None = None) -> dict:
     history = [h for h in (history or []) if isinstance(h, dict)][-3:]
     with _lock:
         rewritten = standalone(question, history)
-        r = _state["assistant"].ask(expand_abbrev(rewritten or question))
+        r = _state["assistant"].ask(expand_abbrev(rewritten or question), on_token=on_token)
     from src.search.search import strip_marks   # 표시(▶▶ · ▷ · 【단서】)는 답변 모델용이라 화면 미리보기에서는 지운다
     # 조 전체를 넘기는 구성(RETURN_ARTICLE)에서 chunk_id는 조 ID(「24010_제43조」)다 → 검색이 실어 준 찾은 항(hit_chunk)을 먼저 쓰고,
     # 없으면 본문의 「▶▶ [찾은 항] ②」 표시에서 읽는다(_entry_chunk). 둘 다 그 항을 열어 강조한다

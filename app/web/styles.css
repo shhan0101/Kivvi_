@@ -147,6 +147,8 @@ h1, h2, h3, h4 { letter-spacing: -.01em; }
 .a { background: var(--gray-0); border: 1px solid var(--gray-20); border-radius: var(--radius-s) 16px 16px 16px; padding: 22px 24px; display: flex; flex-direction: column; gap: 16px; }
 .a.muted { background: var(--gray-5); }
 .a .body { font-size: 17px; line-height: 1.75; }
+.a .draft { white-space: pre-wrap; overflow-wrap: anywhere; }
+.a .draft::after { content: ""; display: inline-block; width: 2px; height: 1em; vertical-align: -0.12em; margin-left: 3px; background: var(--primary); }
 .a .body p { margin: 0 0 12px; }
 .a .body ul { margin: 0 0 12px; padding-left: 1.3em; }
 .a .body li { margin: 6px 0; }

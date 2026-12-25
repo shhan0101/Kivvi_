@@ -49,7 +49,33 @@ def is_api_model(model: str) -> bool:
     return model.startswith(API_PREFIXES)
 
 
-def api_chat(model: str, messages: list[dict], timeout: int = 180, max_tokens: int = 3000) -> str:
+def stream_answer(chunks, on_token):
+    """Forward visible text only, even when a think tag spans chunks."""
+    parts, pending, hidden = [], "", False
+    for chunk in chunks:
+        pending += chunk or ""
+        while pending:
+            tag = "</think>" if hidden else "<think>"
+            before, found, after = pending.partition(tag)
+            if not found:
+                # Keep only a possible partial tag for the next chunk.
+                pos = pending.rfind("<")
+                if pos >= 0 and tag.startswith(pending[pos:]):
+                    before, after = pending[:pos], pending[pos:]
+            if before and not hidden:
+                on_token(before)
+                parts.append(before)
+            pending = after
+            if not found:
+                break
+            hidden = not hidden
+    if pending and not hidden:
+        on_token(pending)
+        parts.append(pending)
+    return "".join(parts).strip()
+
+
+def api_chat(model: str, messages: list[dict], timeout: int = 180, max_tokens: int = 3000, *, on_token=None) -> str:
     """API 모델 호출. gpt-… = OpenAI(.env OPENAI_API_KEY), solar-… = 업스테이지(.env UPSTAGE_API_KEY, OpenAI 호환 API, 261019)."""
     from openai import OpenAI
     from .db import load_env
@@ -57,11 +83,16 @@ def api_chat(model: str, messages: list[dict], timeout: int = 180, max_tokens: i
     if model.startswith("solar-"):
         c = OpenAI(api_key=env.get("UPSTAGE_API_KEY", "").strip('"'), base_url="https://api.upstage.ai/v1", timeout=max(timeout, 120))
         eff = os.environ.get("SOLAR_REASONING", "")   # 「high」면 추론 모드 (Pro 계열). luna를 reasoning low로 쓰는 것과 맞춰 비교할 때
-        r = c.chat.completions.create(model=model, messages=messages, temperature=0, max_tokens=max_tokens + (8000 if eff else 0),
-                                      **({"reasoning_effort": eff} if eff else {}))
+        options = {"temperature": 0, "max_tokens": max_tokens + (8000 if eff else 0)}
+        if eff:
+            options["reasoning_effort"] = eff
     else:
         c = OpenAI(api_key=env.get("OPENAI_API_KEY", "").strip('"'), timeout=max(timeout, 120))
-        r = c.chat.completions.create(model=model, messages=messages, reasoning_effort="low", max_completion_tokens=max_tokens)
+        options = {"reasoning_effort": "low", "max_completion_tokens": max_tokens}
+    if on_token is not None:
+        with c.chat.completions.create(model=model, messages=messages, stream=True, **options) as stream:
+            return stream_answer((event.choices[0].delta.content for event in stream if event.choices), on_token)
+    r = c.chat.completions.create(model=model, messages=messages, **options)
     return re.sub(r"<think>.*?</think>", "", r.choices[0].message.content or "", flags=re.S)
 
 

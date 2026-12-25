@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="342" viewBox="0 0 1100 342" font-family="'Pretendard','Malgun Gothic','Apple SD Gothic Neo','Noto Sans KR',sans-serif" role="img" aria-labelledby="title desc">
   <title id="title">규정 챗봇 파이프라인</title>
-  <desc id="desc">멀티턴 대화에서는 이전 질문을 최대 3개 참고합니다. 규정명을 매칭하고 조문 정규식으로 조·항 번호를 추출해 해당 조문을 우선 반영합니다. 벡터와 BM25 검색 결과를 가중 RRF로 결합하고 조별 대표 항을 재정렬합니다. 상위 15개 조를 바탕으로 근거를 확장하고 답변과 인용을 검증합니다. CLI 대화 모드는 초안을 스트리밍하고 검증 후 최종 답변을 표시합니다.</desc>
+  <desc id="desc">멀티턴 대화에서는 이전 질문을 최대 3개 참고합니다. 규정명을 매칭하고 조문 정규식으로 조·항 번호를 추출해 해당 조문을 우선 반영합니다. 벡터와 BM25 검색 결과를 가중 RRF로 결합하고 조별 대표 항을 재정렬합니다. 상위 15개 조를 바탕으로 근거를 확장하고 답변과 인용을 검증합니다. 웹과 CLI 대화 모드는 초안을 스트리밍하고 검증 후 최종 답변을 표시합니다.</desc>
   <defs>
     <filter id="s" x="-12%" y="-20%" width="124%" height="150%">
       <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#2b4a8f" flood-opacity=".09"/>
@@ -56,7 +56,7 @@
     <text x="823" y="241" font-weight="700" fill="#0f63d6">상위 15개 조</text>
     <text x="823" y="261">조문 전체·인용·별표</text>
     <g fill="#fff">
-      <text x="1006" y="227">CLI 초안 스트리밍</text>
+      <text x="1006" y="227">웹·CLI 스트리밍</text>
       <text x="1006" y="249">수치·인용 확인</text>
       <text x="1006" y="271">최종 답변과 근거</text>
     </g>

@@ -1,5 +1,5 @@
 // 규정 도우미 화면 동작 — 서버(app/web_server.py) API를 쓴다. 서버가 없으면 sample-data.js 예시로 근거·개정 화면만 그린다.
-//  채팅: POST /api/ask (가빈 답변 파이프라인 + 로컬 9B). 답변의 [n]을 누르면 그 근거 조문이 오른쪽에 열린다.
+//  채팅: POST /api/ask (초안 스트리밍 후 검증된 답변으로 교체). 답변의 [n]을 누르면 그 근거 조문이 오른쪽에 열린다.
 //  개정: 근거 원문 → 개정 정보 → 개정안 작성(POST /api/draft) → 개정안 검토(수락·기각 POST /api/decide, 제출 POST /api/submit, 패키지 내려받기)
 //  대화 기록은 이 브라우저에만 저장 (localStorage). 글은 모두 textContent로 넣는다 (원문·답변을 HTML로 해석하지 않게).
 (function () {
@@ -23,6 +23,39 @@
     if (!r.ok || j.error) throw new Error(j.error || r.statusText);
     return j;
   };
+  // Keep incomplete drafts out of conversation history and citation links.
+  async function streamAsk(q, history, signal, showDraft) {
+    const r = await fetch("/api/ask", {
+      method: "POST", signal,
+      headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+      body: JSON.stringify({ q, history, user: USER, role: ROLE_NOW })
+    });
+    if (!r.headers.get("Content-Type")?.includes("application/x-ndjson")) {
+      const result = await r.json();
+      if (!r.ok || result.error) throw new Error(result.error || r.statusText);
+      return result;
+    }
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error("최종 답변을 받기 전에 연결이 끊겼습니다.");
+        buffer += value;
+        const lines = buffer.split("\n");
+        buffer = lines.pop();
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const event = JSON.parse(line);
+          if (event.error) throw new Error(event.error);
+          if (event.final) return event.final;
+          if (event.delta) showDraft(event.delta);
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  }
   const toast = (msg, ms = 2800) => { const t = el("div", "toast", msg); document.body.append(t); setTimeout(() => t.remove(), ms); };
 
   const ICONS = {
@@ -274,7 +307,27 @@
     const qq = el("div", "q"); qq.append(el("span", null, q)); wrap.append(qq);
     if (!res) {
       const card = stepsCard(kind, kind === "amend" ? "개정 요청을 확인하고 있습니다" : "답변을 준비하고 있습니다");
-      aiShell(wrap).append(card); wrap.stop = card.stop; return wrap;
+      const shell = aiShell(wrap);
+      shell.append(card);
+      wrap.stop = card.stop;
+      let draft;
+      wrap.showDraft = (piece) => {
+        const thread = $("#thread");
+        const follow = wrap.isConnected && thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+        if (!draft) {
+          card.stop();
+          const state = el("span", "state tool", "초안 · 검증 전");
+          state.setAttribute("role", "status");
+          shell.querySelector(".a-head").append(state);
+          const box = el("div", "a");
+          draft = el("div", "body draft");
+          box.append(draft);
+          card.replaceWith(box);
+        }
+        draft.append(piece);
+        if (follow) thread.scrollTop = thread.scrollHeight;
+      };
+      return wrap;
     }
     if (res.tool === "amend") return renderTool(wrap, q, res);
     if (res.error) { aiShell(wrap, "답하지 못함", "warn", "info").append(el("div", "warnline", `답하지 못했습니다 — ${res.error}`)); return wrap; }
@@ -540,7 +593,7 @@
     const node = renderMsg(q, null, tool ? "amend" : "ask"); t.append(node); t.scrollTop = t.scrollHeight;
     const ctrl = new AbortController(); pending.set(cid, { node }); setBusy(ctrl);
     let res;
-    try { res = tool ? { tool: "amend", find: await api(`/api/find?q=${encodeURIComponent(q)}`, null, ctrl.signal) } : await api("/api/ask", { q, history }, ctrl.signal); }
+    try { res = tool ? { tool: "amend", find: await api(`/api/find?q=${encodeURIComponent(q)}`, null, ctrl.signal) } : await streamAsk(q, history, ctrl.signal, node.showDraft); }
     catch (e) {
       const msg = e.name === "AbortError" ? "멈췄습니다. 다시 물어보려면 질문을 보내 주세요" : e.message;
       res = tool ? { tool: "amend", error: msg } : { error: msg, stopped: e.name === "AbortError" };
