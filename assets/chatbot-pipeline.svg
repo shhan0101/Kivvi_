@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="342" viewBox="0 0 1100 342" font-family="'Pretendard','Malgun Gothic','Apple SD Gothic Neo','Noto Sans KR',sans-serif" role="img" aria-labelledby="title desc">
   <title id="title">규정 챗봇 파이프라인</title>
-  <desc id="desc">최근 질문을 참고해 질문을 해석합니다. 규정명과 조 번호가 명확하면 해당 조문을 직접 조회해 우선 반영합니다. 벡터와 BM25 검색 결과를 가중 RRF로 결합하고 조별 대표 항을 재정렬합니다. 상위 15개 조를 바탕으로 근거를 확장하고 답변과 인용을 검증합니다.</desc>
+  <desc id="desc">멀티턴 대화에서는 이전 질문을 최대 3개 참고합니다. 규정명을 매칭하고 조문 정규식으로 조·항 번호를 추출해 해당 조문을 우선 반영합니다. 벡터와 BM25 검색 결과를 가중 RRF로 결합하고 조별 대표 항을 재정렬합니다. 상위 15개 조를 바탕으로 근거를 확장하고 답변과 인용을 검증합니다. CLI 대화 모드는 초안을 스트리밍하고 검증 후 최종 답변을 표시합니다.</desc>
   <defs>
     <filter id="s" x="-12%" y="-20%" width="124%" height="150%">
       <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#2b4a8f" flood-opacity=".09"/>
@@ -21,7 +21,7 @@
     <rect x="568" y="187" width="146" height="92" rx="14"/>
     <rect x="744" y="187" width="158" height="92" rx="14"/>
   </g>
-  <rect x="932" y="187" width="148" height="92" rx="14" fill="#1677f9"/>
+  <rect x="932" y="173" width="148" height="120" rx="14" fill="#1677f9"/>
   <g fill="none" stroke="#1677f9" stroke-width="1.8" marker-end="url(#arrow)">
     <path d="M150 233H173V60H208"/>
     <path d="M173 192H208"/>
@@ -35,18 +35,18 @@
   </g>
   <circle cx="173" cy="233" r="3" fill="#1677f9"/>
   <g text-anchor="middle" font-weight="800" font-size="17" fill="#17264d">
-    <text x="85" y="228">질문 해석</text>
-    <text x="366" y="55">조문 직접 조회</text>
+    <text x="85" y="228">멀티턴 처리</text>
+    <text x="366" y="55">조문 정규식</text>
     <text x="286" y="188">벡터 검색 <tspan fill="#0f63d6">0.9</tspan></text>
     <text x="286" y="270">BM25 검색 <tspan fill="#0f63d6">0.1</tspan></text>
     <text x="457" y="228">가중 RRF</text>
     <text x="641" y="216">후보 재정렬</text>
     <text x="823" y="216">근거 확장</text>
-    <text x="1006" y="216" fill="#fff">답변 생성·검증</text>
+    <text x="1006" y="202" fill="#fff">답변 생성·검증</text>
   </g>
   <g text-anchor="middle" fill="#50658c" font-size="14" font-weight="500">
-    <text x="85" y="252">최근 질문 3개</text>
-    <text x="366" y="78">규정명과 조 번호가 명확할 때</text>
+    <text x="85" y="252" font-size="13">이전 질문 최대 3개</text>
+    <text x="366" y="78">규정명 매칭 + 조·항 번호 추출</text>
     <text x="672" y="46" font-weight="700" fill="#0f63d6">지정한 조문 우선 반영</text>
     <text x="286" y="210">의미가 비슷한 항</text>
     <text x="286" y="292">키워드가 일치한 항</text>
@@ -56,8 +56,9 @@
     <text x="823" y="241" font-weight="700" fill="#0f63d6">상위 15개 조</text>
     <text x="823" y="261">조문 전체·인용·별표</text>
     <g fill="#fff">
-      <text x="1006" y="241">수치·인용 확인</text>
-      <text x="1006" y="261">근거 원문 연결</text>
+      <text x="1006" y="227">CLI 초안 스트리밍</text>
+      <text x="1006" y="249">수치·인용 확인</text>
+      <text x="1006" y="271">최종 답변과 근거</text>
     </g>
   </g>
 </svg>
