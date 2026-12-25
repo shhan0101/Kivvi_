@@ -333,7 +333,7 @@ Kivvi/
 
 | Name | Roles | GitHub |
 | :-- | :-- | :-- |
-| 김가빈 | Frontend | [@9abin](https://github.com/9abin) |
+| 김가빈 | Frontend, Design | [@9abin](https://github.com/9abin) |
 | 박형건 | 팀장, Graph Pipeline, Backend | [@Broogun](https://github.com/Broogun) |
 | 이민형 | Frontend | [@minhyeongi-lab](https://github.com/minhyeongi-lab) |
 | 한석희 | RAG Pipeline, Backend | [@han14308](https://github.com/han14308) |
