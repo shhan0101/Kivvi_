@@ -1,7 +1,7 @@
 """검색 파이프라인 (`docs/검색_설계.md` 9절 순서).
 
   1. 메타데이터 필터로 문서 범위를 먼저 좁힌다 (위계, 문서, 개정연도)
-  2. 벡터 검색과 BM25 검색으로 후보를 각각 뽑는다
+  2. 벡터 검색과 BM25 검색을 병렬로 실행한다 (FAST_PIPELINE=0이면 순차 실행)
   3. 가중 RRF로 합친다 (벡터 0.9 : 키워드 0.1, config.py)
   4. 상위 후보를 리랭커로 다시 점수 매긴다
   5. 상위 k개에 형제 항을 붙이고 (3,000자 상한), cites를 1단계 따라간다
@@ -19,6 +19,7 @@
 import os
 import re
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -31,7 +32,7 @@ from config import (EMBED_MODEL, EMBED_QUERY_INSTRUCT, OLLAMA_URL, RAG_VECTOR_DI
                     TOPIC_RELATED_MIN_SCORE, USE_SYNONYMS, USE_TOPIC_LINKS)
 from src.search import glossary, synonyms, topics
 from src.search.bm25 import BM25
-from config import CONTEXT_CHAR_BUDGET, RERANK_PATH, TOP_K
+from config import CONTEXT_CHAR_BUDGET, FAST_PIPELINE, RERANK_PATH, TOP_K
 from src.search.exact import parse_reference
 from src.store.pgstore import PgStore
 
@@ -313,6 +314,15 @@ class Searcher:
             allowed_chunks = {cid for cid, r in self.row_info.items() if r["doc_id"] in doc_ids}
         pairs = self.bm25.top(self._query_tokens(text), k=CANDIDATES, allowed_ids=allowed_chunks)
         return [{"chunk_id": cid, **self.row_info[cid]} for cid, _ in pairs]
+
+    def _hybrid_hits(self, text, doc_ids):
+        """벡터 검색을 먼저 요청하고 응답을 기다리는 동안 BM25 후보를 구한다."""
+        if not FAST_PIPELINE:
+            return self.vector_hits(text, doc_ids), self.bm25_hits(text, doc_ids)
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="vector") as pool:
+            vector = pool.submit(self.vector_hits, text, doc_ids)
+            keyword = self.bm25_hits(text, doc_ids)
+            return vector.result(), keyword
 
     # 3. 결합 ---------------------------------------------------------------
     def fuse(self, vec_hits, key_hits, vector_weight=HYBRID_VECTOR_WEIGHT, keyword_weight=HYBRID_KEYWORD_WEIGHT,
@@ -669,8 +679,7 @@ class Searcher:
         taken = {h["chunk_id"] for h in exact}
 
         doc_ids = self._allowed_doc_ids(filters)
-        vec_hits = self.vector_hits(text, doc_ids)
-        key_hits = self.bm25_hits(text, doc_ids)
+        vec_hits, key_hits = self._hybrid_hits(text, doc_ids)
         if rewritten_future is not None:
             rewritten = rewritten_future.result()
         # 바꿔 쓴 검색어와 동의어 사전의 규정 용어를 합쳐 후보 찾기에만 더한다 (리랭킹은 원래 질문).
@@ -681,8 +690,9 @@ class Searcher:
         self.last_hint = hint  # 기록용: 이번 검색에서 후보 찾기에 더해진 검색어(바꿔 쓴 검색어, 동의어 사전, 용어집 신호)
         extra = ()
         if hint:
-            extra = (("벡터(바꿔쓴)", self.vector_hits(hint, doc_ids), vector_weight),
-                     ("키워드(바꿔쓴)", self.bm25_hits(hint, doc_ids), keyword_weight))
+            hint_vec, hint_key = self._hybrid_hits(hint, doc_ids)
+            extra = (("벡터(바꿔쓴)", hint_vec, vector_weight),
+                     ("키워드(바꿔쓴)", hint_key, keyword_weight))
         fused = [h for h in self.fuse(vec_hits, key_hits, vector_weight, keyword_weight, extra)
                 if h["chunk_id"] not in taken]
 
