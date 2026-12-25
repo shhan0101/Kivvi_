@@ -137,12 +137,31 @@
 | 전제 | 삭제 · 변경되는 절차 · 직무 · 서식을 전제로 쓴다 |
 | 2단계 | 영향받는 조를 다시 인용해서 수정 내용이 이어진다 |
 
+### 규정 챗봇 파이프라인
+
+<img src="assets/chatbot-pipeline.svg" alt="최근 질문을 참고해 조문을 직접 조회하고, 벡터 0.9와 BM25 0.1로 검색한 후보를 재정렬한 뒤 상위 15개 조를 바탕으로 답변을 생성하고 검증하는 과정" />
+
+- **조문을 지정한 질문**은 해당 조문을 먼저 반영합니다. 예를 들어 “인사규정 제30조에서 육아휴직은 몇 회까지 분할할 수 있나요?”라고 물으면 제30조를 우선 확인하고 관련 조문을 함께 찾습니다.
+- **조문 번호가 없는 질문**은 의미와 키워드로 찾은 항의 순위를 합칩니다. 같은 조에서 가장 높은 순위의 항을 하나씩 골라 재정렬합니다.
+- 답변의 근거 번호를 누르면 해당 조문과 인용한 항을 확인할 수 있습니다. 근거에서 확인할 수 없는 수치가 있으면 답변 대신 관련 조문을 보여 줍니다.
+
 ### 사용 모델
 
-- 임베딩: BGE-m3 (기본), Qwen3-Embedding-4B (선택)
-- 판단 모델(규칙 후보 필터링): Kanana-2-v-decide-3b (로컬)
-- LLM(RAG 후보 필터링 · 근거 작성): gpt-5.6-luna (OpenAI API)
-- 비교 실험: bge-reranker-v2-m3, Qwen3-Reranker-4B, Qwen3-Embedding-0.6B, Gemma 4 12B-it, Qwen3 30B-A3B, Qwen3.5 9B, Solar
+**규정 챗봇**
+
+- **질문·조문 임베딩** — Qwen3-Embedding-4B (Ollama)
+- **검색 후보 재정렬** — Qwen3-Reranker-4B (로컬)
+- **후속 질문 해석·답변 생성·근거 검증** — gpt-6-luna (OpenAI API, 기본값)
+
+**개정 영향 분석**
+
+- **조문 임베딩** — Qwen3-Embedding-4B (하이브리드 검색 기본값), BGE-m3 (기존 검색 방식)
+- **규칙 후보 필터링** — Kanana-2-v-decide-3b (로컬, 선택 사항)
+- **RAG 후보 선별·근거 작성** — gpt-5.6-luna (OpenAI API)
+
+**비교 실험**
+
+- bge-reranker-v2-m3, Qwen3-Reranker-4B, Qwen3-Embedding-0.6B, Gemma 4 12B-it, Qwen3 30B-A3B, Qwen3.5 9B, Solar
 
 ### 데이터 구조 (ERD)
 
@@ -222,15 +241,6 @@ erDiagram
 
 온톨로지 스키마, 평가셋, 성능 결과는 [온톨로지와 평가셋 상세](https://github.com/9abin/rag-project/blob/4138189fd3fe39097470f4a4058ed24d5c827f87/docs/온톨로지와_평가셋.md)에 있습니다.
 
-### 규정 챗봇 파이프라인
-
-| 단계 | 처리 방식 |
-| --- | --- |
-| **① 질문 해석** | 후속 질문은 최근 질문 3개까지 참고해 생략된 대상을 보완합니다. 규정명과 조 번호가 명확하면 해당 조문을 직접 조회합니다. |
-| **② 하이브리드 검색** | Qwen3-Embedding-4B로 의미가 가까운 항을, BM25로 핵심 단어가 일치하는 항을 찾습니다. 두 순위를 가중 RRF로 결합합니다(벡터 **0.9** · BM25 **0.1**). |
-| **③ 조문 재정렬** | 같은 조에서 가장 순위가 높은 항을 하나씩 골라 최대 30개를 Qwen3-Reranker-4B로 다시 정렬합니다. 상위 15개를 기준으로 조문 전체와 관련 인용 조항·별표를 모읍니다. |
-| **④ 답변 생성과 검증** | 답변에 근거 번호를 붙이고 수치와 인용 내용을 원문과 대조합니다. 원문에서 확인할 수 없는 수치가 있으면 답변 대신 관련 조문을 보여 줍니다. |
-
 </br>
 
 ## 🔎 기술 스택
@@ -296,17 +306,19 @@ erDiagram
 ## 🚀 시작하기
 
 - 필요: Python 3.12 이상, [uv](https://docs.astral.sh/uv/)
-- 규정 원본: 저장소 안 `한국벤처투자_내부규정/` 폴더 사용
+- 규정 원본: 저장소 루트에 `한국벤처투자_내부규정/` 폴더를 별도로 준비합니다.
 
 ```powershell
 uv sync
 uv run python scripts/parse_regs.py --all        # 규정 90건 정리
 uv run python scripts/extract_edges.py --all     # 조항 연결 추출
+uv run python scripts/build_relations.py        # 관련 조항 연결표
 uv run python scripts/build_kg.py                # 지식 그래프
 uv run --extra db python app/web_server.py --review-only
 ```
 
-- 접속: http://127.0.0.1:8765/edit-review.html
+- 위 명령은 [개정 검토 화면](http://127.0.0.1:8765/edit-review.html)만 실행합니다.
+- **규정 챗봇과 조항 찾기**는 [전체 웹 서비스 실행 안내](LOCAL_RUN.md)에 따라 DB와 검색 색인을 준비한 뒤 `--review-only` 없이 서버를 시작하세요.
 - 전체 결과에는 의미 검색 색인, `OPENAI_API_KEY`, 판단 모델이 추가로 필요 → [실행 안내](https://github.com/9abin/rag-project/blob/4138189fd3fe39097470f4a4058ed24d5c827f87/docs/실행_안내.md)
 
 ### 폴더 구조
@@ -322,25 +334,21 @@ Kivvi/
 │   ├── extract/ preprocess/      # 원문 추출 · 정제
 │   ├── chunk/ citations/         # 조 단위 청킹 · 참조 해석
 │   ├── corrections/              # 확정된 보정 적용
-│   └── search/ answer/ eval/     # 검색 · 답변 · 평가
+│   ├── search/ answer/           # 챗봇 검색 · 답변 생성 · 검증
+│   └── combo/ store/ index/      # 모델 · DB 연결 · 색인
 │
-├── 📂 scripts/                   # 구축 · 실험 실행 스크립트
-├── 📂 eval/                      # 평가셋과 실험 결과
+├── 📂 scripts/                   # 규정 파싱 · 그래프 및 색인 구축
 ├── 📂 data/manual/               # 사람이 정한 보정 목록
-├── 📂 configs/                   # 실험 설정
+├── 📂 sql/                       # 규정 및 개정 검토 DB 스키마
 ├── 📂 tests/                     # 테스트
 │
-├── 📂 docs/                      # 문서
-│   ├── reports/                  # 작업 기록 (날짜 · 번호순)
-│   └── archive/                  # 지난 계획서 · 실험 안내 (현재와 다를 수 있음)
-│
 ├── 📂 assets/                    # README 그림 (화면 캡처 · 구조도)
-├── 📂 ontology-search/           # 온톨로지 검색만 떼어 낸 독립 실행 폴더
-├── 📂 한국벤처투자_내부규정/       # 규정 원본 90건
+├── 📂 한국벤처투자_내부규정/       # 규정 원본 90건 (별도 준비)
 │
+├── chatbot.py                    # 단일 질문 · 대화형 챗봇
 ├── config.py                     # 경로 · 설정
 ├── run.py                        # 전처리 실행 진입점
-├── docker-compose.yml            # 규정 DB (PostgreSQL + pgvector)
+├── LOCAL_RUN.md                  # 로컬 실행 안내
 └── pyproject.toml                # 의존성 (uv)
 ```
 
