@@ -80,7 +80,7 @@ def corpus():
 _own_models: dict = {}
 
 
-def _models():
+def _models(*, rerank_only=False):
     """임베딩·reranker: 채팅(가빈 검색기)이 이미 올린 같은 모델이 있으면 같이 쓴다 (8GB GPU에 두 벌 올리지 않게).
     우리 색인(out/vector/BAAI__bge-m3: 의미 유사 · 중복 · 가설)은 bge-m3 벡터라 bge-m3가 필요하다. 채팅이 Ollama 임베딩
     (261019 기본 Qwen3-Embedding-4B)을 쓰면 searcher.model이 없으므로 bge-m3만 따로 올리고 reranker는 같이 쓴다."""
@@ -94,7 +94,9 @@ def _models():
             shared_rr = a.searcher.reranker
     except Exception:
         pass
-    if "m" not in _own_models:
+    if rerank_only and shared_rr is not None:
+        return None, shared_rr
+    if not rerank_only and "m" not in _own_models:
         from sentence_transformers import SentenceTransformer
         m = SentenceTransformer("BAAI/bge-m3", device="cuda")
         m.half()
@@ -104,7 +106,7 @@ def _models():
     if "r" not in _own_models:
         from sentence_transformers import CrossEncoder
         _own_models["r"] = CrossEncoder("BAAI/bge-reranker-v2-m3", device="cuda", model_kwargs={"dtype": "float16"})
-    return _own_models["m"], _own_models["r"]
+    return _own_models.get("m"), _own_models["r"]
 
 
 @lru_cache(maxsize=1)
@@ -147,18 +149,18 @@ def _vector_obj():
 
 
 def targets(text: str) -> dict:
-    """규정·조를 모르는 개정 요청 → 고칠 후보 조문 3개 (regcheck.target). 점수가 낮으면 로컬 LLM으로 바꿔 써 한 번 더 찾는다."""
+    """규정·조를 모르는 개정 요청 → 고칠 후보 조문 최대 5개 (regcheck.target). 점수가 낮으면 로컬 LLM으로 바꿔 써 한 번 더 찾는다."""
     from regcheck.nl import _post
     from regcheck.target import find_targets
     regs, _, _ = corpus()
-    model, rr = _models()
+    _, rr = _models(rerank_only=True)
 
     def rewrite(q: str) -> str:
         msg = [{"role": "system", "content": "회사 내부 규정(내규)의 조문을 찾는 검색어를 만든다. 요청을 내규 조문에 나올 법한 낱말로 바꿔 한 줄로만 쓴다. 설명 없이 검색어만."},
                {"role": "user", "content": q}]
         return _post(DRAFT_MODEL, msg, timeout=60).strip().splitlines()[0][:80]
 
-    rerank = lambda q, ts: rr.predict([(q, t) for t in ts], batch_size=16, show_progress_bar=False).tolist()  # noqa: E731
+    rerank = lambda q, ts: [float(x) for x in rr.predict([(q, t) for t in ts], show_progress_bar=False)]  # noqa: E731
     rw = rewrite if os.environ.get("TARGET_REWRITE") == "1" else None   # 기본 끔: 독립 평가에서 효과 없음(조 @3 62%→60%, 리포트 51). 켜려면 TARGET_REWRITE=1
     with _lock:   # GPU를 채팅·개정안 작성과 나눠 쓴다
         ti = _target_index()
@@ -167,8 +169,10 @@ def targets(text: str) -> dict:
                 out = find_targets(text, regs, ti[0], lambda t: _ollama_embed(ti[1], t), rerank, rewrite=rw, k=TARGET_K)
                 out["index"] = TARGET_INDEX
                 return out
-            except Exception:
-                pass
+            except (OSError, TimeoutError):
+                if not (ROOT / "out/vector/BAAI__bge-m3/embeddings.npy").exists():
+                    raise
+        model, _ = _models()
         out = find_targets(text, regs, _vector_index(), lambda t: model.encode(t, normalize_embeddings=True), rerank, rewrite=rw, k=TARGET_K)
         out["index"] = "BAAI__bge-m3"
         return out
@@ -219,7 +223,7 @@ def draft(chunk: str, request: str, user: str) -> dict:
         if HYPOTHESIS:   # 모델이 추론한 「함께 확인할 주제」 가설 카드 (보조·낮음, 끄려면 HYPOTHESIS=0)
             from regcheck.hypothesis import hypotheses
             from regcheck.nl import _post as _llm
-            rerank = lambda q, ts: rr.predict([(q, t) for t in ts], batch_size=16, show_progress_bar=False).tolist()  # noqa: E731
+            rerank = lambda q, ts: [float(x) for x in rr.predict([(q, t) for t in ts], show_progress_bar=False)]  # noqa: E731
             hypo = lambda r, art, new, diff, skip: hypotheses(lambda m: _llm(HYPO_MODEL, m, timeout=90), regs, r, art, new, diff,  # noqa: E731
                                                               (_vector_obj().vecs, _vector_obj().chunks), embed, rerank, skip)
         pkg = build_package(cs, regs, rels, edges, lawdb=LawDB(LAW_DB) if LAW_DB.exists() else None, spell_model=SPELL_MODEL,
@@ -371,7 +375,7 @@ def _package_store(cid: str, reg: dict, amendment: str, request: str, chunk: str
         if HYPOTHESIS:
             from regcheck.hypothesis import hypotheses
             from regcheck.nl import _post as _llm
-            rerank = lambda q, ts: rr.predict([(q, t) for t in ts], batch_size=16, show_progress_bar=False).tolist()  # noqa: E731
+            rerank = lambda q, ts: [float(x) for x in rr.predict([(q, t) for t in ts], show_progress_bar=False)]  # noqa: E731
             hypo = lambda r, art, new, diff, skip: hypotheses(lambda m: _llm(HYPO_MODEL, m, timeout=90), regs, r, art, new, diff,  # noqa: E731
                                                               (_vector_obj().vecs, _vector_obj().chunks), embed, rerank, skip)
         pkg = build_package(cs, regs, rels, edges, lawdb=LawDB(LAW_DB) if LAW_DB.exists() else None, spell_model=SPELL_MODEL,

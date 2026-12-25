@@ -11,6 +11,7 @@ Python 3.12와 uv를 사용합니다. 아래 명령은 저장소 루트에서 �
 uv sync --locked
 uv run python scripts/parse_regs.py --all
 uv run python scripts/extract_edges.py --all
+uv run python scripts/build_relations.py
 uv run python scripts/build_kg.py
 uv run python app/web_server.py --review-only
 ~~~
