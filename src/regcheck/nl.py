@@ -11,6 +11,7 @@ import json
 import os
 import re
 import urllib.request
+from functools import lru_cache
 
 from .amend import AmendError, build_changeset, marker
 
@@ -75,19 +76,31 @@ def stream_answer(chunks, on_token):
     return "".join(parts).strip()
 
 
-def api_chat(model: str, messages: list[dict], timeout: int = 180, max_tokens: int = 3000, *, on_token=None) -> str:
-    """API 모델 호출. gpt-… = OpenAI(.env OPENAI_API_KEY), solar-… = 업스테이지(.env UPSTAGE_API_KEY, OpenAI 호환 API, 261019)."""
+@lru_cache(maxsize=4)
+def _chat_client(solar: bool, timeout: int):
     from openai import OpenAI
     from .db import load_env
     env = load_env()
+    if solar:
+        return OpenAI(api_key=env.get("UPSTAGE_API_KEY", "").strip('"'), base_url="https://api.upstage.ai/v1", timeout=timeout)
+    return OpenAI(api_key=env.get("OPENAI_API_KEY", "").strip('"'), timeout=timeout)
+
+
+def prepare_chat(model: str):
+    """첫 요청 전에 SDK 초기화만 한다. 네트워크 호출은 하지 않는다."""
+    if model.startswith(("gpt-", "solar-")):
+        _ = _chat_client(model.startswith("solar-"), 180).chat.completions
+
+
+def api_chat(model: str, messages: list[dict], timeout: int = 180, max_tokens: int = 3000, *, on_token=None) -> str:
+    """API 모델 호출. gpt-… = OpenAI, solar-… = 업스테이지."""
+    c = _chat_client(model.startswith("solar-"), max(timeout, 120))
     if model.startswith("solar-"):
-        c = OpenAI(api_key=env.get("UPSTAGE_API_KEY", "").strip('"'), base_url="https://api.upstage.ai/v1", timeout=max(timeout, 120))
         eff = os.environ.get("SOLAR_REASONING", "")   # 「high」면 추론 모드 (Pro 계열). luna를 reasoning low로 쓰는 것과 맞춰 비교할 때
         options = {"temperature": 0, "max_tokens": max_tokens + (8000 if eff else 0)}
         if eff:
             options["reasoning_effort"] = eff
     else:
-        c = OpenAI(api_key=env.get("OPENAI_API_KEY", "").strip('"'), timeout=max(timeout, 120))
         options = {"reasoning_effort": "low", "max_completion_tokens": max_tokens}
     if on_token is not None:
         with c.chat.completions.create(model=model, messages=messages, stream=True, **options) as stream:

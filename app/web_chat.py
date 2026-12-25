@@ -86,7 +86,15 @@ def _load():
             def conflicts(self, question, entries):
                 return ([], True) if LOCAL_FAST else super().conflicts(question, entries)
 
-        _state["assistant"] = Assistant(generator_factory=WebGenerator)
+        from config import RAG_WARMUP
+        assistant = Assistant(generator_factory=WebGenerator)
+        if RAG_WARMUP:
+            from regcheck.nl import prepare_chat
+            if MODEL.startswith("gpt-") and os.getenv("OPENAI_API_KEY"):
+                prepare_chat(MODEL)
+            assistant.searcher.warmup()
+        _state["error"] = None
+        _state["assistant"] = assistant
     except Exception as e:  # 화면에 원인 표시
         _state["error"] = f"{type(e).__name__}: {str(e)[:200]}"
     finally:

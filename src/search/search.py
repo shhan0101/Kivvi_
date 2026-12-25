@@ -33,6 +33,7 @@ from config import (EMBED_MODEL, EMBED_QUERY_INSTRUCT, OLLAMA_URL, RAG_VECTOR_DI
 from src.search import glossary, synonyms, topics
 from src.search.bm25 import BM25
 from config import CONTEXT_CHAR_BUDGET, FAST_PIPELINE, RERANK_PATH, TOP_K
+from config import RAG_DEDICATED_GPU, RAG_KEEP_ALIVE
 from src.search.exact import parse_reference
 from src.store.pgstore import PgStore
 
@@ -192,7 +193,8 @@ class Searcher:
         if is_ollama_model(EMBED_MODEL):
             from src.combo.models import OllamaEmbedder
             self.model = None
-            self.embedder = OllamaEmbedder(EMBED_MODEL, base_url=OLLAMA_URL, instruction=EMBED_QUERY_INSTRUCT)
+            self.embedder = OllamaEmbedder(EMBED_MODEL, base_url=OLLAMA_URL, instruction=EMBED_QUERY_INSTRUCT,
+                                           cpu_only=RAG_DEDICATED_GPU, keep_alive=RAG_KEEP_ALIVE)
         else:
             from sentence_transformers import SentenceTransformer
             self.model = SentenceTransformer(EMBED_MODEL, device="cuda")
@@ -200,7 +202,7 @@ class Searcher:
         import torch
         spec = dict(model=RERANK_PATH, device="cuda" if torch.cuda.is_available() else "cpu")
         if "qwen3-reranker" in RERANK_MODEL.lower():
-            spec.update(kind="qwen", batch_size=6, max_length=8192)
+            spec.update(kind="qwen", batch_size=6, max_length=8192, dedicated_gpu=RAG_DEDICATED_GPU)
         else:
             spec.update(kind="cross", fp16=True)
         self.reranker = make_reranker(spec)
@@ -294,6 +296,15 @@ class Searcher:
         return allowed
 
     # 2. 후보 검색 ----------------------------------------------------------
+    def warmup(self):
+        """실제 검색이나 LLM 호출 없이 첫 입력에 필요한 모델을 준비한다."""
+        text = "규정 검색 준비"
+        self._query_tokens(text)
+        if self.embedder is not None:
+            self.embedder.encode_queries([text])
+        if self.reranker is not None:
+            self.reranker.predict([(text, "규정의 목적과 적용 범위"), (text, "용어의 정의")])
+
     def _query_tokens(self, text):
         return [t.form for t in self.kiwi.tokenize(text) if not t.tag.startswith(_SKIP_TAGS)]
 

@@ -1,0 +1,49 @@
+from types import SimpleNamespace
+
+import pytest
+
+from src.combo.models import OllamaEmbedder, QwenReranker
+
+
+def test_embedding_residency_and_device(monkeypatch):
+    calls = []
+
+    def post(url, json, timeout):
+        calls.append(json)
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"embeddings": [[3, 4]]})
+
+    monkeypatch.setattr("requests.post", post)
+    model = OllamaEmbedder("test", cpu_only=True, keep_alive="30m")
+    assert model.encode_queries(["준비"])[0].tolist() == pytest.approx([0.6, 0.8])
+    assert calls[0]["options"] == {"num_gpu": 0}
+    assert calls[0]["keep_alive"] == "30m"
+    OllamaEmbedder("test").encode_docs(["문서"])
+    assert "options" not in calls[1] and "keep_alive" not in calls[1]
+
+
+def test_selected_logits_match_full_forward_with_mixed_lengths():
+    import torch
+    from transformers import Qwen3Config, Qwen3ForCausalLM, PreTrainedTokenizerFast
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+
+    tokenizer = Tokenizer(WordLevel({"[UNK]": 0, "[PAD]": 1, "a": 2, "b": 3}, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = Whitespace()
+    r = QwenReranker.__new__(QwenReranker)
+    r.tok = PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="[PAD]", padding_side="left")
+    r.m = Qwen3ForCausalLM(Qwen3Config(vocab_size=8, hidden_size=16, intermediate_size=32,
+                                      num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=1,
+                                      head_dim=8, tie_word_embeddings=True)).eval()
+    r.no, r.yes, r.bs, r.max_length = 2, 3, 6, 1024
+    r.inst = r.prefix = r.suffix = ""
+    r.dev = torch.device("cpu")
+    pairs = [("a", "a " * 360), ("a", "b"), ("b", "b " * 340), ("a", "a")]
+    r.dedicated_gpu = False
+    baseline = r.predict(pairs)
+    r.dedicated_gpu = True
+    r.head = r.m.get_output_embeddings().weight.detach()[[r.no, r.yes]]
+    assert r.predict(pairs) == pytest.approx(baseline, abs=1e-5)
+    assert r.predict([]) == []
+    with pytest.raises(ValueError):
+        r.predict([("a", "b " * 1100)])

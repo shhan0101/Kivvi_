@@ -35,6 +35,7 @@ def test_web_generator_is_isolated(monkeypatch):
     from src.answer.generate import Generator
 
     original_ask = Generator._ask
+    monkeypatch.setattr("config.RAG_WARMUP", False)
     monkeypatch.setattr(web_chat, "_state", {"assistant": None, "loading": False, "error": None})
     monkeypatch.setattr(web_chat, "_request_answer", lambda system, user: "ok")
     monkeypatch.setattr(pipeline, "Assistant", lambda generator_factory: generator_factory())
@@ -42,3 +43,21 @@ def test_web_generator_is_isolated(monkeypatch):
     assert web_chat._state["error"] is None
     assert web_chat._state["assistant"]._ask("", "") == "ok"
     assert Generator._ask is original_ask
+
+
+def test_web_ready_only_after_warmup(monkeypatch):
+    from app import web_chat
+    from src.answer import pipeline
+
+    state = {"assistant": None, "loading": False, "error": None}
+    observed = []
+    def prime():
+        observed.append((state["assistant"], state["loading"]))
+    bot = SimpleNamespace(searcher=SimpleNamespace(warmup=prime))
+    monkeypatch.setattr("config.RAG_WARMUP", True)
+    monkeypatch.setattr(web_chat, "_state", state)
+    monkeypatch.setattr(pipeline, "Assistant", lambda **kwargs: bot)
+    web_chat._load()
+    web_chat._load()
+    assert observed == [(None, True)]
+    assert state == {"assistant": bot, "loading": False, "error": None}

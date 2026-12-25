@@ -57,38 +57,95 @@ class QwenReranker:
     """Qwen3-Reranker 계열: 'yes'/'no' 토큰 확률로 점수를 낸다. 모델이 GPU에 안 들어가면 gpu_mem만 GPU에 두고 나머지는 CPU로 넘긴다."""
 
     def __init__(self, model, max_length=4096, gpu_mem="6GiB", cpu_mem="24GiB", batch_size=4, instruction=None,
-                 device="cuda", **_):
+                 device="cuda", dedicated_gpu=False, **_):
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
         self.name, self.max_length, self.bs = model, max_length, batch_size
         self.tok = AutoTokenizer.from_pretrained(model, padding_side="left")
         kw = {"torch_dtype": torch.float16}
-        if device == "cuda":
+        self.dedicated_gpu = dedicated_gpu and device == "cuda"
+        if device == "cuda" and not self.dedicated_gpu:
             kw.update(device_map="auto", max_memory={0: gpu_mem, "cpu": cpu_mem})
         self.m = AutoModelForCausalLM.from_pretrained(model, **kw).eval()
         self.dev = self.m.get_input_embeddings().weight.device
         self.yes, self.no = self.tok.convert_tokens_to_ids("yes"), self.tok.convert_tokens_to_ids("no")
+        if self.dedicated_gpu:
+            # 큰 어휘 임베딩은 CPU에 두고, 모든 Transformer 층은 GPU에 상주시킨다.
+            self.dev = torch.device("cuda")
+            for name, module in self.m.model.named_children():
+                if name != "embed_tokens":
+                    module.to(self.dev)
+            self.head = self.m.get_output_embeddings().weight.detach()[[self.no, self.yes]].to(self.dev)
         self.inst = instruction or "Given a Korean employee question, retrieve the internal company regulation passage that answers it"
         self.prefix = ("<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct provided. "
                        "Note that the answer can only be \"yes\" or \"no\".<|im_end|>\n<|im_start|>user\n")
         self.suffix = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+
+    def _shared_prefix(self, encoded):
+        """같은 질문의 후보끼리만 공통 토큰의 K/V를 재사용한다."""
+        import torch
+        from transformers import DynamicCache
+
+        class PrefixCache(DynamicCache):
+            # 문서 부분을 저장하지 않으므로 다음 배치에 다른 후보의 정보가 섞이지 않는다.
+            def update(self, key_states, value_states, layer_idx, *args, **kwargs):
+                layer = self.layers[layer_idx]
+                def join(prefix, current):
+                    return torch.cat((prefix.expand(current.size(0), -1, -1, -1), current), dim=-2)
+                return join(layer.keys, key_states), join(layer.values, value_states)
+
+        n = 0
+        for tokens in zip(*encoded):
+            if len(set(tokens)) > 1 or n == 512:
+                break
+            n += 1
+        n = min(n, min(map(len, encoded)) - 1)
+        if n < 8:
+            return 0, None
+        with torch.no_grad():
+            inputs = self.m.get_input_embeddings()(torch.tensor([encoded[0][:n]])).to(self.dev)
+            prefix = self.m.model(inputs_embeds=inputs, use_cache=True).past_key_values
+        return n, PrefixCache(prefix)
 
     def predict(self, pairs, batch_size=None, **_):
         import torch
         bs = batch_size or self.bs
         order = sorted(range(len(pairs)), key=lambda i: len(pairs[i][1]))  # 길이가 비슷한 것끼리 묶어 패딩을 줄인다
         scores = [0.0] * len(pairs)
-        for s in range(0, len(order), bs):
+        texts = [self.prefix + f"<Instruct>: {self.inst}\n<Query>: {q}\n<Document>: {doc}" + self.suffix for q, doc in pairs]
+        if not texts:
+            return scores
+        encoded = self.tok(texts, padding=False, truncation=False)["input_ids"]
+        if max(map(len, encoded)) > self.max_length:
+            raise ValueError(f"Qwen reranker input exceeds {self.max_length} tokens")
+        prefix_len, cache = 0, None
+        if self.dedicated_gpu:
+            order.sort(key=lambda i: len(encoded[i]))
+            if len(encoded) > 1:
+                prefix_len, cache = self._shared_prefix(encoded)
+        s = 0
+        while s < len(order):
             idx = order[s:s + bs]
-            texts = [self.prefix + f"<Instruct>: {self.inst}\n<Query>: {pairs[i][0]}\n<Document>: {pairs[i][1]}" + self.suffix for i in idx]
-            enc = self.tok(texts, padding=True, truncation=False, return_tensors="pt")
-            if enc["input_ids"].shape[1] > self.max_length:
-                raise ValueError(f"Qwen reranker input exceeds {self.max_length} tokens")
-            enc = enc.to(self.dev)
+            if self.dedicated_gpu:
+                while len(idx) > 1 and len(idx) * len(encoded[idx[-1]]) > 1024:
+                    idx.pop()
+            s += len(idx)
+            enc = self.tok.pad({"input_ids": [encoded[i][prefix_len:] for i in idx]}, padding=True, return_tensors="pt")
             with torch.no_grad():
-                # 마지막 위치만 계산한다(logits_to_keep=1): 전체 위치의 어휘 로짓(15만 차원)을 만들지 않아 메모리와 시간이 크게 준다
-                logits = self.m(**enc, logits_to_keep=1, use_cache=False).logits[:, -1, :]
-            two = torch.stack([logits[:, self.no], logits[:, self.yes]], dim=1).float()
+                if self.dedicated_gpu:
+                    inputs = self.m.get_input_embeddings()(enc["input_ids"]).to(self.dev)
+                    mask = enc["attention_mask"].to(self.dev)
+                    # 패딩은 공통 접두사와 문서 사이에 있으므로 실제 토큰만 위치에 반영한다.
+                    positions = mask.cumsum(-1) + prefix_len - 1 if cache is not None else None
+                    if cache is not None:
+                        mask = torch.nn.functional.pad(mask, (prefix_len, 0), value=1)
+                    hidden = self.m.model(inputs_embeds=inputs, attention_mask=mask, position_ids=positions,
+                                          past_key_values=cache, use_cache=False).last_hidden_state[:, -1, :]
+                    two = torch.nn.functional.linear(hidden, self.head).float()
+                    del inputs, hidden
+                else:
+                    logits = self.m(**enc.to(self.dev), logits_to_keep=1, use_cache=False).logits[:, -1, :]
+                    two = torch.stack([logits[:, self.no], logits[:, self.yes]], dim=1).float()
             for i, p in zip(idx, torch.softmax(two, dim=1)[:, 1].tolist()):
                 scores[i] = float(p)
         return scores
@@ -103,13 +160,16 @@ class OllamaEmbedder:
     dimensions를 주면 앞쪽 N차원만 쓴다(Matryoshka 축소). max_seq_length는 Ollama 쪽 num_ctx가 정한다."""
 
     def __init__(self, model, base_url="http://localhost:11434", instruction="", doc_prefix="", batch_size=16, dimensions=0,
-                 timeout=600, **_):
+                 timeout=600, cpu_only=False, keep_alive=None, **_):
+        self.options = {"options": {"num_gpu": 0}} if cpu_only else {}
+        if keep_alive:
+            self.options["keep_alive"] = keep_alive
         self.name, self.url, self.bs, self.dimensions, self.timeout = model, base_url.rstrip("/"), batch_size, dimensions, timeout
         self.instruction, self.doc_prefix, self.max_seq_length = instruction or "", doc_prefix or "", 0
 
     def _embed(self, texts):
         import requests
-        r = requests.post(f"{self.url}/api/embed", json={"model": self.name, "input": list(texts), "truncate": True}, timeout=self.timeout)
+        r = requests.post(f"{self.url}/api/embed", json={"model": self.name, "input": list(texts), "truncate": True, **self.options}, timeout=self.timeout)
         r.raise_for_status()
         v = np.array(r.json()["embeddings"], dtype=np.float32)
         if self.dimensions:
