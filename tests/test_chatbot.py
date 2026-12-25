@@ -61,3 +61,21 @@ def test_web_ready_only_after_warmup(monkeypatch):
     web_chat._load()
     assert observed == [(None, True)]
     assert state == {"assistant": bot, "loading": False, "error": None}
+
+
+def test_baseline_prepares_client_without_model_warmup(monkeypatch):
+    from app import web_chat
+    from src.answer import pipeline
+
+    calls = []
+    bot = SimpleNamespace(searcher=SimpleNamespace(warmup=lambda: calls.append("warmup")))
+    monkeypatch.setattr(web_chat, "_state", {"assistant": None, "loading": False, "error": None})
+    monkeypatch.setattr(web_chat, "MODEL", "gpt-test")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-placeholder")
+    monkeypatch.setattr("config.RAG_ABLATION_STAGE", 0)
+    monkeypatch.setattr("config.RAG_WARMUP", False)
+    monkeypatch.setattr("regcheck.nl.prepare_chat", calls.append)
+    monkeypatch.setattr(pipeline, "Assistant", lambda **kwargs: bot)
+    web_chat._load()
+    assert web_chat._state["assistant"] is bot
+    assert calls == ["gpt-test"]

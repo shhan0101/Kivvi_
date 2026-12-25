@@ -44,8 +44,22 @@ HYBRID_VECTOR_WEIGHT = 0.9
 HYBRID_KEYWORD_WEIGHT = 0.1
 RERANK_MODEL = os.getenv("RERANK_MODEL", "Qwen/Qwen3-Reranker-4B")
 RERANK_PATH = os.getenv("RERANK_PATH") or RERANK_MODEL
-RAG_DEDICATED_GPU = os.getenv("RAG_DEDICATED_GPU", "0") == "1"
-RAG_WARMUP = os.getenv("RAG_WARMUP", "1") == "1"
+
+
+def retrieval_options(env):
+    """단계가 지정된 실험에서만 일반 실행 설정을 덮어쓴다."""
+    stage = env.get("RAG_ABLATION_STAGE", "").strip()
+    if stage:
+        if stage not in ("0", "1", "2", "3", "4"):
+            raise ValueError("RAG_ABLATION_STAGE는 0~4 중 하나여야 합니다.")
+        n = int(stage)
+        return n, n >= 1, n >= 2, n >= 3, n >= 4
+    dedicated = env.get("RAG_DEDICATED_GPU", "0") == "1"
+    return None, env.get("RAG_WARMUP", "1") == "1", dedicated, dedicated, dedicated
+
+
+(RAG_ABLATION_STAGE, RAG_WARMUP, RAG_DEDICATED_GPU,
+ RAG_DYNAMIC_BATCH, RAG_PREFIX_CACHE) = retrieval_options(os.environ)
 RAG_KEEP_ALIVE = os.getenv("RAG_KEEP_ALIVE", "30m")
 # 리랭커 입력 앞에 "[문서명 조항]"을 붙인다. 주어가 앞 항에만 있는 항이나 "하나, 우리는…"처럼
 # 본문만으로 어느 규정인지 알 수 없는 청크를 위해서다. 임베딩·BM25 색인에는 붙이지 않는다 (재색인 불필요).

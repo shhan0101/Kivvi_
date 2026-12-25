@@ -86,12 +86,13 @@ def _load():
             def conflicts(self, question, entries):
                 return ([], True) if LOCAL_FAST else super().conflicts(question, entries)
 
-        from config import RAG_WARMUP
-        assistant = Assistant(generator_factory=WebGenerator)
-        if RAG_WARMUP:
+        from config import RAG_ABLATION_STAGE, RAG_WARMUP
+        if RAG_WARMUP or RAG_ABLATION_STAGE is not None:
             from regcheck.nl import prepare_chat
             if MODEL.startswith("gpt-") and os.getenv("OPENAI_API_KEY"):
                 prepare_chat(MODEL)
+        assistant = Assistant(generator_factory=WebGenerator)
+        if RAG_WARMUP:
             assistant.searcher.warmup()
         _state["error"] = None
         _state["assistant"] = assistant
@@ -118,7 +119,7 @@ def _retrieval() -> dict:
         from src.search import search as s
         return {"embed": c.EMBED_MODEL, "rerank": c.RERANK_MODEL, "k": c.TOP_K, "rewrite": c.USE_REWRITE,
                 "select_pool": s.LLM_SELECT_POOL, "rerank_top": s.RERANK_TOP, "weights": [c.HYBRID_VECTOR_WEIGHT, c.HYBRID_KEYWORD_WEIGHT],
-                "return_article": c.RETURN_ARTICLE}
+                "return_article": c.RETURN_ARTICLE, "ablation_stage": c.RAG_ABLATION_STAGE}
     except Exception as e:  # 아직 못 읽었으면
         return {"error": type(e).__name__}
 

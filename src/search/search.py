@@ -33,7 +33,7 @@ from config import (EMBED_MODEL, EMBED_QUERY_INSTRUCT, OLLAMA_URL, RAG_VECTOR_DI
 from src.search import glossary, synonyms, topics
 from src.search.bm25 import BM25
 from config import CONTEXT_CHAR_BUDGET, FAST_PIPELINE, RERANK_PATH, TOP_K
-from config import RAG_DEDICATED_GPU, RAG_KEEP_ALIVE
+from config import RAG_ABLATION_STAGE, RAG_DEDICATED_GPU, RAG_DYNAMIC_BATCH, RAG_KEEP_ALIVE, RAG_PREFIX_CACHE
 from src.search.exact import parse_reference
 from src.store.pgstore import PgStore
 
@@ -186,6 +186,11 @@ def interleave(lists, limit):
 
 class Searcher:
     def __init__(self):
+        import torch
+        if RAG_ABLATION_STAGE is not None and not (
+            torch.cuda.is_available() and is_ollama_model(EMBED_MODEL) and "qwen3-reranker" in RERANK_MODEL.lower()
+        ):
+            raise ValueError("RAG_ABLATION_STAGE 실험에는 CUDA, Ollama 임베딩과 Qwen3 리랭커가 필요합니다.")
         self.store = PgStore()
         self.kiwi = Kiwi()
         # Ollama 임베딩(이름에 ":", 2026.10.19 기본 qwen3-embedding:4b-q8_0)은 문서 벡터를 DB 대신 파일에 둔다 (config.RAG_VECTOR_DIR)
@@ -199,10 +204,11 @@ class Searcher:
             from sentence_transformers import SentenceTransformer
             self.model = SentenceTransformer(EMBED_MODEL, device="cuda")
             self.model.half()
-        import torch
         spec = dict(model=RERANK_PATH, device="cuda" if torch.cuda.is_available() else "cpu")
         if "qwen3-reranker" in RERANK_MODEL.lower():
-            spec.update(kind="qwen", batch_size=6, max_length=8192, dedicated_gpu=RAG_DEDICATED_GPU)
+            spec.update(kind="qwen", batch_size=6, max_length=8192, dedicated_gpu=RAG_DEDICATED_GPU,
+                        dynamic_batch=RAG_DYNAMIC_BATCH, prefix_cache=RAG_PREFIX_CACHE,
+                        selected_head=RAG_ABLATION_STAGE is not None)
         else:
             spec.update(kind="cross", fp16=True)
         self.reranker = make_reranker(spec)

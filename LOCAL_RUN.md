@@ -27,6 +27,8 @@ uv run python scripts/build_ext_emb.py --model q4b
 로컬 판단 모델은 IMPACT_DECIDE_PYTHON과 IMPACT_DECIDE_MODEL로 지정합니다. 설정하지 않으면 판단 모델 필터를 건너뜁니다.
 ## 전체 웹 서비스와 조항 찾기
 
+네 가지 최적화를 단계별로 비교하려면 [검색·응답 시간 실험 설정과 결과](docs/four-change-comparison.md)를 참고하세요. 일반 실행에서는 `RAG_ABLATION_STAGE`를 비워 둡니다.
+
 전체 모드에는 pgvector가 설치된 기존 규정 DB가 필요합니다. public.documents, public.chunks와 amend.chunk_detail, amend.v_chunk_open_change 등 개정 검토용 테이블과 뷰가 준비되어 있어야 합니다. 원문 파싱만으로 이 테이블들이 채워지지는 않습니다.
 
 아래 명령은 .env가 없을 때만 예시 파일을 복사합니다. 접속 정보를 설정한 다음 서버를 시작하세요. 모델이나 API 키를 바꾸면 서버를 다시 시작합니다.

@@ -57,13 +57,16 @@ class QwenReranker:
     """Qwen3-Reranker 계열: 'yes'/'no' 토큰 확률로 점수를 낸다. 모델이 GPU에 안 들어가면 gpu_mem만 GPU에 두고 나머지는 CPU로 넘긴다."""
 
     def __init__(self, model, max_length=4096, gpu_mem="6GiB", cpu_mem="24GiB", batch_size=4, instruction=None,
-                 device="cuda", dedicated_gpu=False, **_):
+                 device="cuda", dedicated_gpu=False, dynamic_batch=True, prefix_cache=True, selected_head=False, **_):
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
         self.name, self.max_length, self.bs = model, max_length, batch_size
         self.tok = AutoTokenizer.from_pretrained(model, padding_side="left")
         kw = {"torch_dtype": torch.float16}
         self.dedicated_gpu = dedicated_gpu and device == "cuda"
+        self.dynamic_batch = self.dedicated_gpu and dynamic_batch
+        self.prefix_cache = self.dedicated_gpu and prefix_cache
+        self.head = None
         if device == "cuda" and not self.dedicated_gpu:
             kw.update(device_map="auto", max_memory={0: gpu_mem, "cpu": cpu_mem})
         self.m = AutoModelForCausalLM.from_pretrained(model, **kw).eval()
@@ -75,7 +78,14 @@ class QwenReranker:
             for name, module in self.m.model.named_children():
                 if name != "embed_tokens":
                     module.to(self.dev)
-            self.head = self.m.get_output_embeddings().weight.detach()[[self.no, self.yes]].to(self.dev)
+        if self.dedicated_gpu or selected_head:
+            # 비교 실험에서는 자동 배치 경로에서도 같은 no/yes 가중치만 사용한다.
+            weight = self.m.get_output_embeddings().weight
+            if weight.is_meta and self.m.config.tie_word_embeddings:
+                weight = self.m.get_input_embeddings().weight
+            if weight.is_meta:
+                raise RuntimeError("리랭커의 출력 가중치를 읽을 수 없습니다.")
+            self.head = weight.detach()[[self.no, self.yes]].to(self.dev)
         self.inst = instruction or "Given a Korean employee question, retrieve the internal company regulation passage that answers it"
         self.prefix = ("<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct provided. "
                        "Note that the answer can only be \"yes\" or \"no\".<|im_end|>\n<|im_start|>user\n")
@@ -119,14 +129,14 @@ class QwenReranker:
         if max(map(len, encoded)) > self.max_length:
             raise ValueError(f"Qwen reranker input exceeds {self.max_length} tokens")
         prefix_len, cache = 0, None
-        if self.dedicated_gpu:
+        if self.dynamic_batch:
             order.sort(key=lambda i: len(encoded[i]))
-            if len(encoded) > 1:
-                prefix_len, cache = self._shared_prefix(encoded)
+        if self.prefix_cache and len(encoded) > 1:
+            prefix_len, cache = self._shared_prefix(encoded)
         s = 0
         while s < len(order):
             idx = order[s:s + bs]
-            if self.dedicated_gpu:
+            if self.dynamic_batch:
                 while len(idx) > 1 and len(idx) * len(encoded[idx[-1]]) > 1024:
                     idx.pop()
             s += len(idx)
@@ -141,8 +151,12 @@ class QwenReranker:
                         mask = torch.nn.functional.pad(mask, (prefix_len, 0), value=1)
                     hidden = self.m.model(inputs_embeds=inputs, attention_mask=mask, position_ids=positions,
                                           past_key_values=cache, use_cache=False).last_hidden_state[:, -1, :]
+                    del inputs
+                elif self.head is not None:
+                    hidden = self.m.model(**enc.to(self.dev), use_cache=False).last_hidden_state[:, -1, :]
+                if self.head is not None:
                     two = torch.nn.functional.linear(hidden, self.head).float()
-                    del inputs, hidden
+                    del hidden
                 else:
                     logits = self.m(**enc.to(self.dev), logits_to_keep=1, use_cache=False).logits[:, -1, :]
                     two = torch.stack([logits[:, self.no], logits[:, self.yes]], dim=1).float()
