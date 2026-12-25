@@ -2,7 +2,7 @@
 
   1. 메타데이터 필터로 문서 범위를 먼저 좁힌다 (위계, 문서, 개정연도)
   2. 벡터 검색과 BM25 검색으로 후보를 각각 뽑는다
-  3. 가중 RRF로 합친다 (벡터 0.7 : 키워드 0.3, config.py)
+  3. 가중 RRF로 합친다 (벡터 0.9 : 키워드 0.1, config.py)
   4. 상위 후보를 리랭커로 다시 점수 매긴다
   5. 상위 k개에 형제 항을 붙이고 (3,000자 상한), cites를 1단계 따라간다
      (청크가 조 단위라 형제 항은 보통 없다. 긴 별표 조각처럼 같은 조항 이름을 나눠 가진 청크만 붙는다)
@@ -23,7 +23,7 @@ from collections import defaultdict
 import numpy as np
 
 from kiwipiepy import Kiwi
-from sentence_transformers import CrossEncoder, SentenceTransformer
+from src.combo.models import make_reranker
 
 from config import (EMBED_MODEL, EMBED_QUERY_INSTRUCT, OLLAMA_URL, RAG_VECTOR_DIR, HIGHLIGHT_HITS, HYBRID_KEYWORD_WEIGHT, HYBRID_VECTOR_WEIGHT,
                     LAW_CITES_FROM_HITS, LLM_RERANK, MERGE_BEFORE_RERANK, RERANK_DOC_CAP, RERANK_HEADER, RERANK_MODEL,
@@ -31,7 +31,7 @@ from config import (EMBED_MODEL, EMBED_QUERY_INSTRUCT, OLLAMA_URL, RAG_VECTOR_DI
                     TOPIC_RELATED_MIN_SCORE, USE_SYNONYMS, USE_TOPIC_LINKS)
 from src.search import glossary, synonyms, topics
 from src.search.bm25 import BM25
-from config import CONTEXT_CHAR_BUDGET
+from config import CONTEXT_CHAR_BUDGET, RERANK_PATH, TOP_K
 from src.search.exact import parse_reference
 from src.store.pgstore import PgStore
 
@@ -193,11 +193,16 @@ class Searcher:
             self.model = None
             self.embedder = OllamaEmbedder(EMBED_MODEL, base_url=OLLAMA_URL, instruction=EMBED_QUERY_INSTRUCT)
         else:
+            from sentence_transformers import SentenceTransformer
             self.model = SentenceTransformer(EMBED_MODEL, device="cuda")
             self.model.half()
-        # fp16 (2026.10.19): 조합 실험의 기준 구성 R1과 같게 (fp32와 순위 같음, 질문당 0.66 → 0.19초, configs/combo/baseline.toml).
-        # Ollama 임베딩(4B)과 8GB GPU를 나눠 쓰므로 메모리도 절반으로
-        self.reranker = CrossEncoder(RERANK_MODEL, device="cuda", model_kwargs={"dtype": "float16"})
+        import torch
+        spec = dict(model=RERANK_PATH, device="cuda" if torch.cuda.is_available() else "cpu")
+        if "qwen3-reranker" in RERANK_MODEL.lower():
+            spec.update(kind="qwen", batch_size=6, max_length=8192)
+        else:
+            spec.update(kind="cross", fp16=True)
+        self.reranker = make_reranker(spec)
         self.rerank_header = RERANK_HEADER
         self._select_llm = None
         self.synonym_table = synonyms.load() if USE_SYNONYMS else {}
@@ -226,6 +231,11 @@ class Searcher:
                           for d in self.store.load_documents()}
         rows = self.store.load_indexed_rows()
         self.row_info = {r["chunk_id"]: r for r in rows}
+        self.table_ids = defaultdict(list)
+        for cid, row in sorted(self.row_info.items()):
+            label = re.sub(r"\s+", "", row.get("article") or "")
+            if label.startswith("별표") and row.get("status") != "삭제":
+                self.table_ids[row["doc_id"], label].append(cid)
         docs = [(r["chunk_id"], (r["body_tokens"] or "").split()) for r in rows]
         self.bm25 = BM25(docs)
         # 주제 → 청크 표. 색인 행을 그대로 훑으므로 조 단위·항 단위 어느 색인이든 맞고, 재색인되면 함께 다시 만든다.
@@ -336,7 +346,7 @@ class Searcher:
         return f"[{label}] {row['body_search']}"
 
     def rerank_window(self, fused, top=RERANK_TOP, mode=None, doc_cap=None):
-        """리랭커에 넘길 후보. 기본("off")은 RRF 순위 앞 top개 항.
+        """리랭커에 넘길 후보. "off"는 RRF 순위 앞 top개 항.
         MERGE_BEFORE_RERANK(검색_설계.md 5절)이 "all"/"best"면 RRF 순서대로 조를 세어 서로 다른 조 top개를 창으로 잡는다.
         "all"은 그 조에 속한 후보 항을 모두, "best"는 조마다 RRF 최고 순위 항 하나만 돌려준다. 항은 그대로 짧게 채점되므로
         긴 조가 불리해지지 않는다. doc_cap(RERANK_DOC_CAP)이 있으면 한 규정에서 창에 넣는 조 수를 막는다 (넘친 조는 뒤로)."""
@@ -364,7 +374,7 @@ class Searcher:
         if not cands:
             return cands
         pairs = [(text, self.rerank_text(c["chunk_id"])) for c in cands]
-        scores = self.reranker.predict(pairs, batch_size=16)
+        scores = self.reranker.predict(pairs)
         for c, s in zip(cands, scores):
             c["rerank"] = float(s)
         return sorted(cands, key=lambda c: c["rerank"], reverse=True)
@@ -413,6 +423,15 @@ class Searcher:
                 targets.append(c)
             if len(targets) >= CITE_LIMIT:
                 break
+        # Explicit same-document table references, including split table chunks.
+        row = self.row_info.get(hit["chunk_id"], {})
+        if "별표" not in (row.get("article") or ""):
+            for m in re.finditer(r"별표\s*(?:제\s*)?(\d+)(?:\s*의\s*(\d+))?", row.get("body") or ""):
+                label = "별표" + m[1] + ("의" + m[2] if m[2] else "")
+                for cid in self.table_ids.get((row.get("doc_id"), label), ()):
+                    if cid not in seen and cid != hit["chunk_id"]:
+                        seen.add(cid)
+                        targets.append({"대상": cid, "상태": "정상연결", "원문": m[0]})
         if not targets:
             return []
         internal = [t for t in targets if t["상태"] != "외부연결"]
@@ -630,7 +649,7 @@ class Searcher:
         return out
 
     # 전체 -------------------------------------------------------------------
-    def search(self, text, k=5, filters=None, rerank=True, expand_siblings=True, expand_cites=True,
+    def search(self, text, k=TOP_K, filters=None, rerank=True, expand_siblings=True, expand_cites=True,
               vector_weight=HYBRID_VECTOR_WEIGHT, keyword_weight=HYBRID_KEYWORD_WEIGHT, rewritten=None,
               rewritten_future=None):
         """질의 하나에 대해 상위 k개 청크를 돌려준다.
@@ -768,7 +787,7 @@ class Searcher:
             e["cited"] = [c for c in e["cited"] if (c["doc_id"], _article_base(c["article"])) not in chosen]
         return out
 
-    def search_plan(self, plan, k=5, filters=None, **kw):
+    def search_plan(self, plan, k=TOP_K, filters=None, **kw):
         """하위 질문 목록(Generator.plan_queries)을 각각 검색해 합친다 (Azure agentic retrieval 방식).
 
         plan: [{"질문", "검색어"}, ...]. 하위 질문마다 search()를 따로 부르므로 리랭킹도 하위 질문으로 한다.
@@ -807,7 +826,7 @@ class Searcher:
         """검색 결과를 답변 입력으로 조립한다.
 
         순서: 검색 결과 → 인용 대상 → 같은 주제 조문(주제 링크) → 형제 항. 같은 청크는 한 번만 넣고,
-        전체 글자 수가 budget을 넘으면 그 항목은 건너뛴다. 결과는 (문서, 조) 단위로 묶는다.
+        budget을 명시한 경우에만 글자 수를 제한한다. 결과는 (문서, 조) 단위로 묶는다.
         """
         seen = set()
         used = 0
@@ -815,7 +834,7 @@ class Searcher:
         # 검색 결과 조들을 통째로 넣어도 예산 안이면 그대로 둔다. 넘치면 긴 조부터 같은 길이(cap)로 깎아 모두 들어가게 한다.
         # 한 조가 예산을 다 써서 뒤 순위의 짧은 조(정답일 수 있음)가 통째로 밀려나는 것보다, 긴 조의 먼 항을 줄이는 쪽이 낫다.
         cap = None
-        if SHORTEN_LONG:
+        if budget is not None and SHORTEN_LONG:
             lengths = [len(r["body"]) for r in results]
             if sum(lengths) > budget:
                 cap = water_level(lengths, budget)
@@ -831,7 +850,7 @@ class Searcher:
                 if len(short) < n:
                     entry = {**entry, "body": short}
                     n = len(short)
-            if used + n > budget:
+            if budget is not None and used + n > budget:
                 return
             seen.add(cid)
             used += n
@@ -877,7 +896,7 @@ if __name__ == "__main__":
         print(f"\n[{q}]")
         results = s.search(q, k=3)
         ctx = s.assemble(results)
-        print(f"  근거 {ctx['chars']}자 / 예산 {ctx['budget']}자")
+        print(f"  근거 {ctx['chars']}자")
         for g in ctx["groups"]:
             print(f"  ▸ {g['문서명']} {g['조']}")
             for it in g["items"]:

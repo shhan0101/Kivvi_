@@ -1,4 +1,4 @@
-"""바꿔 끼우는 부품: 임베딩, 리랭커, LLM. 설정 파일의 [embedding] [reranker] [llm.*] 값으로 만든다."""
+"""검색용 임베딩 캐시, Ollama 클라이언트와 리랭커."""
 import gc
 import hashlib
 import os
@@ -32,53 +32,6 @@ def free_gpu():
         pass
 
 
-def gpu_peak_gb():
-    try:
-        import torch
-        return round(torch.cuda.max_memory_allocated() / 1e9, 2) if torch.cuda.is_available() else None
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def reset_gpu_peak():
-    try:
-        import torch
-        if torch.cuda.is_available():
-            torch.cuda.reset_peak_memory_stats()
-    except Exception:  # noqa: BLE001
-        pass
-
-
-# ---------------------------------------------------------------- 임베딩 ----
-class Embedder:
-    """sentence-transformers 임베딩 모델. instruction은 질문 앞에 붙이는 지시문(Qwen3-Embedding 등), doc_prefix는 문서 앞 접두어."""
-
-    def __init__(self, model, instruction="", doc_prefix="", max_seq_length=0, fp16=True, device="cuda",
-                 batch_size=32, trust_remote_code=False, **_):
-        from sentence_transformers import SentenceTransformer
-        self.name, self.instruction, self.doc_prefix, self.bs = model, instruction or "", doc_prefix or "", batch_size
-        self.max_seq_length = max_seq_length
-        self.m = SentenceTransformer(model, device=device, trust_remote_code=trust_remote_code)
-        if max_seq_length:
-            self.m.max_seq_length = max_seq_length
-        if fp16 and device == "cuda":
-            self.m.half()
-
-    def encode_queries(self, texts):
-        kw = {"prompt": self.instruction} if self.instruction else {}
-        return self.m.encode(list(texts), normalize_embeddings=True, convert_to_numpy=True, batch_size=self.bs,
-                             show_progress_bar=False, **kw)
-
-    def encode_docs(self, texts):
-        return self.m.encode([self.doc_prefix + t for t in texts], normalize_embeddings=True, convert_to_numpy=True,
-                             batch_size=self.bs, show_progress_bar=True)
-
-    def close(self):
-        del self.m
-        free_gpu()
-
-
-# ---------------------------------------------------------------- 리랭커 ----
 class CrossReranker:
     """sentence-transformers CrossEncoder (bge-reranker-v2-m3 등). 운영 코드(Searcher)와 같이 기본은 fp32다."""
 
@@ -113,7 +66,7 @@ class QwenReranker:
         if device == "cuda":
             kw.update(device_map="auto", max_memory={0: gpu_mem, "cpu": cpu_mem})
         self.m = AutoModelForCausalLM.from_pretrained(model, **kw).eval()
-        self.dev = next(self.m.parameters()).device
+        self.dev = self.m.get_input_embeddings().weight.device
         self.yes, self.no = self.tok.convert_tokens_to_ids("yes"), self.tok.convert_tokens_to_ids("no")
         self.inst = instruction or "Given a Korean employee question, retrieve the internal company regulation passage that answers it"
         self.prefix = ("<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct provided. "
@@ -128,10 +81,13 @@ class QwenReranker:
         for s in range(0, len(order), bs):
             idx = order[s:s + bs]
             texts = [self.prefix + f"<Instruct>: {self.inst}\n<Query>: {pairs[i][0]}\n<Document>: {pairs[i][1]}" + self.suffix for i in idx]
-            enc = self.tok(texts, padding=True, truncation=True, max_length=self.max_length, return_tensors="pt").to(self.dev)
+            enc = self.tok(texts, padding=True, truncation=False, return_tensors="pt")
+            if enc["input_ids"].shape[1] > self.max_length:
+                raise ValueError(f"Qwen reranker input exceeds {self.max_length} tokens")
+            enc = enc.to(self.dev)
             with torch.no_grad():
                 # 마지막 위치만 계산한다(logits_to_keep=1): 전체 위치의 어휘 로짓(15만 차원)을 만들지 않아 메모리와 시간이 크게 준다
-                logits = self.m(**enc, logits_to_keep=1).logits[:, -1, :]
+                logits = self.m(**enc, logits_to_keep=1, use_cache=False).logits[:, -1, :]
             two = torch.stack([logits[:, self.no], logits[:, self.yes]], dim=1).float()
             for i, p in zip(idx, torch.softmax(two, dim=1)[:, 1].tolist()):
                 scores[i] = float(p)
@@ -178,13 +134,6 @@ class OllamaEmbedder:
             pass
 
 
-def make_embedder(spec):
-    """kind = "st"(기본, sentence-transformers) 또는 "ollama"."""
-    spec = dict(spec)
-    kind = spec.pop("kind", "st")
-    return {"st": Embedder, "ollama": OllamaEmbedder}[kind](**spec)
-
-
 def make_reranker(spec):
     """kind = "none" 이면 None(리랭커 없음, RRF 순서 그대로). "cross" 또는 "qwen"."""
     spec = dict(spec)
@@ -197,115 +146,18 @@ def make_reranker(spec):
     return r
 
 
-# ------------------------------------------------------------------- LLM ----
-_THINK = re.compile(r"<think>.*?</think>", re.S)
-
-
-def strip_think(text):
-    """사고 과정(<think>…</think>)을 지운다. 닫는 태그만 남은 경우도 처리한다."""
-    text = _THINK.sub("", text or "")
-    if "</think>" in text:
-        text = text.split("</think>")[-1]
-    return text.strip()
-
-
-def _usage_handler(owner):
-    from langchain_core.callbacks import BaseCallbackHandler
-
-    class Usage(BaseCallbackHandler):
-        def on_llm_end(self, response, **kwargs):
-            for gens in response.generations:
-                for g in gens:
-                    u = getattr(getattr(g, "message", None), "usage_metadata", None) or {}
-                    owner.tokens["in"] += u.get("input_tokens", 0)
-                    owner.tokens["out"] += u.get("output_tokens", 0)
-                    owner.tokens["calls"] += 1
-    return Usage()
-
-
-class LLM:
-    """OpenAI 호환 채팅 모델 하나(OpenAI, Ollama, vLLM …). base_url을 주면 로컬 서버를 쓴다.
-
-    필드: model(필수), base_url, api_key_env(기본 OPENAI_API_KEY), temperature(0), timeout(120), max_retries(2),
-          reasoning_effort (Ollama의 Qwen3 계열은 "none"으로 사고 끔), extra_body.
-    """
-
-    def __init__(self, spec):
-        from langchain_openai import ChatOpenAI
-        self.spec = dict(spec)
-        self.model = spec["model"]
-        self.base_url = spec.get("base_url")
-        self.tokens = {"in": 0, "out": 0, "calls": 0}
-        kw = {"model": self.model, "temperature": spec.get("temperature", 0), "timeout": spec.get("timeout", 120),
-              "max_retries": spec.get("max_retries", 2),
-              "api_key": os.environ.get(spec.get("api_key_env", "OPENAI_API_KEY")) or "EMPTY"}
-        if self.base_url:
-            kw["base_url"] = self.base_url
-        if spec.get("reasoning_effort"):
-            kw["reasoning_effort"] = spec["reasoning_effort"]
-        if spec.get("extra_body"):
-            kw["extra_body"] = spec["extra_body"]
-        if spec.get("max_tokens"):
-            kw["max_tokens"] = spec["max_tokens"]
-        self.chat = ChatOpenAI(stream_usage=True, callbacks=[_usage_handler(self)], **kw)
-
-    @property
-    def label(self):
-        return safe(self.model)
-
-    @property
-    def is_ollama(self):
-        return bool(self.spec.get("ollama", self.base_url and ":11434" in self.base_url))
-
-    @staticmethod
-    def _usage(msg):
-        u = getattr(msg, "usage_metadata", None) or {}
-        return {"in": u.get("input_tokens", 0), "out": u.get("output_tokens", 0)}
-
-    def ask(self, system, user, usage=False):
-        """시스템+사용자 메시지로 호출. usage=True면 (글, {"in", "out"}) 토큰 수까지 돌려준다."""
-        msg = self.chat.invoke([("system", system), ("human", user)])
-        text = strip_think(msg.content)
-        return (text, self._usage(msg)) if usage else text
-
-    def complete(self, prompt, usage=False):
-        """사용자 메시지 하나만 보내는 호출 (조문 선택 프롬프트처럼 시스템 메시지가 따로 없는 경우)."""
-        msg = self.chat.invoke(prompt)
-        text = strip_think(msg.content)
-        return (text, self._usage(msg)) if usage else text
-
-    def runnable(self):
-        """Generator.model 자리에 넣는 체인: 답변 글에서 사고 과정을 지우고 토큰 수를 센다."""
-        from langchain_core.messages import AIMessage
-        from langchain_core.runnables import RunnableLambda
-
-        def fix(msg):
-                return AIMessage(content=strip_think(msg.content))
-        return self.chat | RunnableLambda(fix)
-
-    def stop(self):
-        """Ollama 모델을 GPU에서 내린다(단계 사이에 GPU를 비우기 위해). 실패해도 계속 진행한다."""
-        if self.is_ollama:
-            try:
-                subprocess.run(["ollama", "stop", self.model], capture_output=True, timeout=60)
-            except Exception:  # noqa: BLE001
-                pass
-
-    def take_tokens(self):
-        t, self.tokens = self.tokens, {"in": 0, "out": 0, "calls": 0}
-        return t
-
-
 def doc_vectors(embedder, texts, path, meta):
     """색인 청크 전체의 문서 벡터. 같은 모델·접두어·본문이면 디스크 캐시(emb_<E>.npy)를 쓴다. meta가 다르면 오류."""
     import json
     meta_path = path[:-4] + ".meta.json"
     if os.path.exists(path) and os.path.exists(meta_path):
-        old = json.load(open(meta_path, encoding="utf-8"))
+        with open(meta_path, encoding="utf-8") as file:
+            old = json.load(file)
         if old != meta:
             raise RuntimeError(f"{os.path.basename(path)}가 다른 설정으로 만들어졌습니다 (모델·접두어·본문이 다름). 이름을 바꾸거나 파일을 옮기세요.\n  기존 {old}\n  지금 {meta}")
         return np.load(path)
     mat = embedder.encode_docs(texts).astype(np.float32)
     np.save(path, mat)
-    json.dump(meta, open(meta_path, "w", encoding="utf-8"), ensure_ascii=False)
+    with open(meta_path, "w", encoding="utf-8") as file:
+        json.dump(meta, file, ensure_ascii=False)
     return mat

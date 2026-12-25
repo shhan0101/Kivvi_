@@ -1,0 +1,44 @@
+import unittest
+from types import SimpleNamespace
+
+from chatbot import chat, standalone
+
+
+class ChatTests(unittest.TestCase):
+    def test_chat(self):
+        turns = iter(["A?", "B?", "C?", "D?", "E?", "/reset", "F?", "/exit"])
+        prompts, outputs = [], []
+        def rewrite(system, user):
+            prompts.append(user)
+            return user.splitlines()[-1]
+        def ask(question, k, on_token):
+            self.assertEqual(k, 15)
+            on_token("preview")
+            return {"answer": "verified"}
+        bot = SimpleNamespace(generator=SimpleNamespace(_ask=rewrite), ask=ask)
+        chat(bot, 15, lambda _: next(turns), lambda msg, **kwargs: outputs.append(msg))
+        self.assertEqual(len(prompts), 4)
+        self.assertIn("B?\nC?\nD?", prompts[-1])
+        self.assertNotIn("A?", prompts[-1])
+        self.assertNotIn("verified", prompts[-1])
+        self.assertEqual(outputs.count("preview"), 6)
+        self.assertEqual(outputs[-1], "verified")
+
+    def test_followup(self):
+        self.assertEqual(standalone("얼마?", ["식대?"], lambda *_: "식대는 얼마?"), "식대는 얼마?")
+        self.assertEqual(standalone("얼마?", ["식대?"], lambda *_: "식대는 500원?"), "얼마?")
+
+
+def test_web_generator_is_isolated(monkeypatch):
+    from app import web_chat
+    from src.answer import pipeline
+    from src.answer.generate import Generator
+
+    original_ask = Generator._ask
+    monkeypatch.setattr(web_chat, "_state", {"assistant": None, "loading": False, "error": None})
+    monkeypatch.setattr(web_chat, "_request_answer", lambda system, user: "ok")
+    monkeypatch.setattr(pipeline, "Assistant", lambda generator_factory: generator_factory())
+    web_chat._load()
+    assert web_chat._state["error"] is None
+    assert web_chat._state["assistant"]._ask("", "") == "ok"
+    assert Generator._ask is original_ask

@@ -74,15 +74,15 @@ def asks_past(question):
 
 
 class Assistant:
-    def __init__(self, scope_filter=True, use_glossary=True, use_plan=QUERY_PLAN):
+    def __init__(self, scope_filter=True, use_glossary=True, use_plan=QUERY_PLAN, *, generator_factory=Generator):
         self.use_glossary = use_glossary  # 용어집의 수치 근거 제외 (search/glossary.py). 전후 비교를 위해 끌 수 있다
         self.scope_filter = scope_filter  # 표 범위 필터 (guard.py). 전후 비교를 위해 끌 수 있다
         self.use_plan = use_plan  # 질문 나누기 (search_plan). 끄면 질문 한 줄 + 바꿔 쓴 검색어로 검색한다. 전후 비교용
         self.last_plan = None
         self.searcher = Searcher()
-        self.generator = Generator()
+        self.generator = generator_factory()
         # 답변 뒤 누락 검사 (gapcheck.py). 되묻기·판정은 빠른 모델(GAP_CHECK_MODEL)로, FAST_PIPELINE이면 답을 돌려준 뒤 뒤에서 돌린다
-        self.gap = GapChecker(self.searcher, Generator(GAP_CHECK_MODEL)) if GAP_CHECK else None
+        self.gap = GapChecker(self.searcher, generator_factory(GAP_CHECK_MODEL)) if GAP_CHECK else None
         self.pool = ThreadPoolExecutor(max_workers=4) if FAST_PIPELINE else None  # GPT 호출 동시 실행용
 
     def close(self):
@@ -110,7 +110,7 @@ class Assistant:
                                             rewritten=self.generator.rewrite_query(question))
         return [document_to_entry(d) for d in retriever.invoke(question)]
 
-    def ask(self, question, k=TOP_K, filters=None, on_token=None, wait_checks=True, asker=None):   # 2026.10.19 기본 5 → config.TOP_K(10)
+    def ask(self, question, k=TOP_K, filters=None, on_token=None, wait_checks=True, asker=None):
         """질문 하나에 답한다. 반환의 timing: 질문부터 첫 글자(first_token, on_token을 줄 때)·답 완성(answer)까지 초.
 
         on_token: 주면 답변을 스트리밍한다(글이 생기는 대로 on_token(조각)). 다시 쓴 답(retried)은 스트리밍되지 않으니

@@ -1,7 +1,10 @@
 """경로와 설정. 여기서만 바꾸면 된다."""
 import os
 
+from dotenv import load_dotenv
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 # 원본 규정 폴더 (폴더명 끝 숫자 = 알리오 고유번호)
 SOURCE_ROOT = os.path.abspath(os.path.join(BASE_DIR, "한국벤처투자_내부규정"))
@@ -37,9 +40,10 @@ EMBED_BATCH = 32
 
 # 하이브리드 검색 (검색_설계.md 3절). 코드를 고치지 않고 여기서만 바꾼다.
 RRF_K = 60                  # RRF 상수 (표준값)
-HYBRID_VECTOR_WEIGHT = 0.7  # 측정 완료(2026.10.07, 질문 277개). 바꿀 근거 없음. 검색_설계.md 3.2절
-HYBRID_KEYWORD_WEIGHT = 0.3
-RERANK_MODEL = "BAAI/bge-reranker-v2-m3"  # 첫 실행 때 내려받음
+HYBRID_VECTOR_WEIGHT = 0.9
+HYBRID_KEYWORD_WEIGHT = 0.1
+RERANK_MODEL = os.getenv("RERANK_MODEL", "Qwen/Qwen3-Reranker-4B")
+RERANK_PATH = os.getenv("RERANK_PATH") or RERANK_MODEL
 # 리랭커 입력 앞에 "[문서명 조항]"을 붙인다. 주어가 앞 항에만 있는 항이나 "하나, 우리는…"처럼
 # 본문만으로 어느 규정인지 알 수 없는 청크를 위해서다. 임베딩·BM25 색인에는 붙이지 않는다 (재색인 불필요).
 RERANK_HEADER = True
@@ -96,8 +100,8 @@ TOPICS = os.path.join(MANUAL_DIR, "topics.json")   # 주제어 사전 (사람이
 #  "all"  = 그 조들에 속한 후보 항을 모두 리랭크 (쌍 30 → 35~45). 항은 지금처럼 따로 채점하므로 긴 조가 불리하지 않다.
 #  "best" = 조마다 RRF 최고 순위 항 하나만 리랭크 (쌍 30 그대로)
 #  "off"  = 지금 방식. 2026.10.15 측정(93문항 rank_trace): R@5 off 0.565 / all 0.578 / best 0.565 — 창 밖 근거 4묶음이
-#           리랭커 앞에 왔지만 2묶음만 5위 안. 효과가 흔들림 수준이라 기본 off (검색_설계.md 5절).
-MERGE_BEFORE_RERANK = os.environ.get("MERGE_BEFORE_RERANK", "off")
+#           리랭커 앞에 왔지만 2묶음만 5위 안. 현재는 93문항 실험처럼 조별 대표 항을 고른다.
+MERGE_BEFORE_RERANK = os.environ.get("MERGE_BEFORE_RERANK", "best")
 # 위 창을 잡을 때 한 규정에서 넣을 조 수 상한 (0 = 없음). 2026.10.15 측정: 2개로 두면 R@5 0.510으로 크게 나빠진다
 # (정답이 같은 규정의 여러 조인 문항을 창 밖으로 밀어냄). 쓰지 않는다.
 RERANK_DOC_CAP = int(os.environ.get("RERANK_DOC_CAP", "0"))
@@ -109,7 +113,7 @@ RERANK_DOC_CAP = int(os.environ.get("RERANK_DOC_CAP", "0"))
 # 엄격·단계 채점은 흔들림 범위, 답못함 5→8(별표 조각), 답 완성 +2.5초 (검색_설계.md 5절, 보고서 36). 기본값 미정 — 지금은 끔.
 LLM_RERANK = os.environ.get("LLM_RERANK", "0") == "1"
 LLM_RERANK_TOP = int(os.environ.get("LLM_RERANK_TOP", "15"))
-LLM_RERANK_MODEL = os.environ.get("LLM_RERANK_MODEL", "gpt-4o-mini")  # 문서당 1회라 빠른 모델. 비교 시 환경 변수로 바꾼다
+LLM_RERANK_MODEL = os.environ.get("LLM_RERANK_MODEL", "gpt-5.6-luna")
 LLM_RERANK_CACHE = os.path.join(BASE_DIR, "eval", "runs", "llm_rerank_cache.json")
 # 답변 뒤 누락 검사 (2026.10.15, src/answer/gapcheck.py, 검색_설계.md 13절): 답을 쓴 뒤 모델이 되묻는 질문(최대 GAP_CHECK_MAX_Q개)을
 # 만들어 다시 찾고, 리랭크 6위 이하의 단서 문장과 합쳐 "결론을 바꾸거나 조건을 붙이는 조문"이 있으면 답 끝에 "※ 확인 필요"를 붙인다.
@@ -137,22 +141,23 @@ FAST_PIPELINE = os.environ.get("FAST_PIPELINE", "1") == "1"
 #    「법카 → 법정카드」처럼 잘못 바꾸는 경우가 있고 호출 1번(약 1.7초)이 든다. bge-m3로 되돌리면 켜는 쪽이 나았음(−0.029, 유의하지 않음)
 USE_REWRITE = os.environ.get("USE_REWRITE", "0") == "1"
 
-# 답변에 넘기는 근거 전체 글자 수 상한 (임시값, 답변 단계에서 조정)
-CONTEXT_CHAR_BUDGET = 8000
+# 기본적으로 조문을 자르지 않는다. 모델 자체의 토큰 한도는 별도 적용된다.
+CONTEXT_CHAR_BUDGET = None
 
 # 답변 근거의 출발점이 되는 리랭크 상위 청크 수. 2026.10.14 5에서 8로 바꿈 (docs/검색_실험_261014.md).
 # 항 단위 색인 100문항에서 정답 근거 Recall 0.56 → 0.67, 정답 26 → 34, 오답 7 → 3(같은 조 묶기·인용 복구 포함).
 # 답변 입력이 길어져도 응답시간은 그대로였다(18.5초 → 18.4초): 시간은 입력 길이보다 모델의 생각 시간이 정한다.
 # 2026.10.19 8 → 10: 답변 비교(로컬 30B 정답 47 · luna 60)를 근거 10개로 쟀다(리포트 59). 검색만 보면 4B에서
 # 최종@8 0.841 → @10 0.865(+0.024), @12 0.881. 화면(app/web_chat)과 평가 실행기가 모두 이 값을 쓴다.
-TOP_K = 10
+# Validation 93문항의 답변 정확성으로 선정한 인용 확장 전 조 수.
+TOP_K = 15
 
 # 서로 독립인 모델 호출을 동시에 실행한다: 바꿔쓰기와 원질문 검색, 충돌 확인과 답변 생성, 근거 검사와 코드 검사.
 # 호출 횟수와 내용은 그대로이고 기다리는 시간만 줄인다. 끄면 예전처럼 순서대로 실행한다(전후 시간 비교용).
 PARALLEL_CALLS = True
 
 # 답변 생성 (OpenAI API, 키는 프로젝트 상위 폴더의 .env에 있다)
-OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-5.6-luna")  # 2026.10.13 gpt-4o-mini에서 바꿈. 환경 변수로 바꿀 수 있다
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-6-luna")  # 2026.10.13 gpt-4o-mini에서 바꿈. 환경 변수로 바꿀 수 있다
 # 채점 모델 (judge_answers 등). 답변 모델과 따로 둔다. 2026.10.13 gpt-4o-mini에서 바꿈:
 # 그 전 채점 결과(eval/answer_runs/*/judged.jsonl)는 gpt-4o-mini 채점이라, 비교하려면 같은 runs를 다시 채점한다.
 JUDGE_MODEL = "gpt-5.6-luna"

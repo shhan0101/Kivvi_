@@ -6,3 +6,11 @@ __pycache__/
 outputs/
 out/
 *.log
+
+.pytest_cache/
+한국벤처투자_내부규정/
+data/한국벤처투자_내부규정/
+*.sqlite3
+*.npy
+*.npz
+*.dump

@@ -11,6 +11,7 @@ from langchain_core.documents import Document
 from langchain_core.retrievers import BaseRetriever
 from pydantic import ConfigDict
 
+from config import TOP_K
 from src.search.search import Searcher
 
 # 답변 단계가 쓰는 필드. Document.metadata에 그대로 담아서 되돌릴 수 있게 한다.
@@ -37,7 +38,7 @@ class RegulationRetriever(BaseRetriever):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     searcher: Searcher
-    k: int = 5
+    k: int = TOP_K
     filters: Optional[dict] = None
     rewritten: Optional[Any] = None  # 규정 용어로 바꿔 쓴 검색어 (후보 찾기에만 더한다). 바꿔쓰기를 동시에 돌리면 Future
     plan: Optional[list] = None  # 하위 질문 목록 (Generator.plan_queries). 있으면 rewritten 대신 이것으로 검색한다
