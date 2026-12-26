@@ -40,14 +40,14 @@
     <text x="286" y="198">벡터 검색 <tspan fill="#0f63d6">0.9</tspan></text>
     <text x="286" y="280">BM25 검색 <tspan fill="#0f63d6">0.1</tspan></text>
     <text x="457" y="239">가중 RRF</text>
-    <text x="641" y="228">후보 재정렬</text>
+    <text x="641" y="228">리랭커</text>
     <text x="823" y="228">근거 확장</text>
     <text x="1006" y="228" fill="#fff">스트리밍 챗봇</text>
   </g>
   <g text-anchor="middle" fill="#50658c" font-size="14" font-weight="500">
     <text x="1006" y="251" font-size="12" fill="#fff">멀티턴 · 질문 3개 메모리</text>
     <text x="672" y="46" font-weight="700" fill="#0f63d6">탐지된 조문 우선 반영</text>
-    <text x="641" y="252">최대 30개 재정렬</text>
+    <text x="641" y="252" font-size="13">최대 30개 조문 재정렬</text>
     <text x="823" y="252" font-size="13">상위 15개 조 + 인용 조문</text>
   </g>
 </svg>
