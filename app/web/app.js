@@ -649,9 +649,7 @@
       P.append(edit);
     }
     art.paras.forEach((p, i) => P.append(el("p", "para" + ((p.cited || i === art.highlight) ? " hl" : "") + (p.status === "삭제" ? " del" : ""), p.text)));
-    if (art.fromAnswer && art.highlight < 0) {
-      P.append(el("p", "hl-note", "특정 항이 확인되지 않아 원문만 표시합니다."));
-    } else if (art.paras.length > 1 && art.highlight != null && art.highlight >= 0) {
+    if (art.paras.length > 1 && art.highlight != null && art.highlight >= 0) {
       const n = el("p", "hl-note"); n.append(icon("info"), art.fromAnswer ? "노란색은 답변에서 인용한 항입니다." : "노란색은 요청한 항입니다."); P.append(n);
     }
     P.scrollTop = 0; const hl = P.querySelector(".para.hl");
