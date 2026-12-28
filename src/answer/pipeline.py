@@ -1,4 +1,4 @@
-"""질문 → (LangChain 리트리버) 검색 → 근거 조립 → 점수 구간 판정 → 답변 생성 → 충돌 확인 → 문장 근거 검사.
+"""질문 → (LangChain 리트리버) 검색 → 근거 조립 → 점수 구간 판정 → 답변 생성 → 충돌 확인.
 
 답변 모드 (리랭커 1위 점수 기준, config.py의 임계값)
   answer  : 일반 답변 (점수 높음, 또는 정확 조회)
@@ -115,8 +115,7 @@ class Assistant:
 
         on_token: 주면 답변을 스트리밍한다(글이 생기는 대로 on_token(조각)). 다시 쓴 답(retried)은 스트리밍되지 않으니
                   화면은 마지막에 answer로 바꿔 보여 준다.
-        wait_checks: False면(FAST_PIPELINE일 때) 문장 근거 검사가 끝나기 전에 돌려준다. 경고까지 받으려면 finish(결과)를
-                  부른다. 기본 True는 예전처럼 경고까지 다 붙여 돌려준다.
+        wait_checks: False면 백그라운드 누락 검사 결과를 나중에 finish()로 받는다.
         asker: 질문자의 직군·직책(로그인 정보). 검색에는 쓰지 않고 답변 모델에만 넘긴다 (generate.ASKER_NOTE)."""
         t0 = time.time()
         first = []
@@ -131,12 +130,7 @@ class Assistant:
         return self.finish(result) if wait_checks else result
 
     def finish(self, result):
-        """뒤에서 하던 문장 근거 검사를 기다려 경고를 붙인다. 이미 끝났거나 FAST_PIPELINE이 아니면 그대로 돌려준다."""
-        pending = result.pop("pending_verify", None)
-        if pending is not None:
-            unsupported, verify_ok = pending.result()
-            result["warnings"] = result["warnings"] + _verify_warnings(unsupported, verify_ok)
-            result["unsupported"] = unsupported
+        """백그라운드 누락 검사 결과와 최종 소요 시간을 기록한다."""
         gap_job = result.pop("pending_gap", None)
         if gap_job is not None:
             try:
@@ -189,17 +183,8 @@ class Assistant:
         conflicts_job = self.pool.submit(self.generator.conflicts, question, entries) if self.pool else None
         out = self.generator.answer(question, entries, on_token=on_token, asker=asker)
 
-        # 문장 단위 근거 검사: 모델이 쓴 각 불릿이 인용한 근거 본문과 맞는지 다시 확인한다 (답변_설계.md 10절).
-        # ok=False(응답을 해석하지 못함)와 "검사 통과"(빈 목록)를 구분해서 각각 경고한다.
-        # 경고만 붙이므로 FAST_PIPELINE이면 뒤에서 돌리고 finish()에서 붙인다.
         evidence = [f"{e['문서명']} {e['body']}" for e in entries]
         missing = missing_terms(self.searcher.kiwi, question, evidence, out["answer"])
-        if self.pool:
-            verify_job = self.pool.submit(self.generator.verify, question, out["answer"], entries)
-            unsupported, verify_ok = [], True
-        else:
-            verify_job = None
-            unsupported, verify_ok = self.generator.verify(question, out["answer"], entries)
 
         # 숫자·단위가 인용한 근거에 없으면(코드 검사, 오탐이 거의 없음) 답을 내지 않고 관련 조문만 보여 준다.
         bad_numbers = unsupported_numbers(question, out["answer"], entries)
@@ -215,9 +200,6 @@ class Assistant:
                     "warnings": [" ".join(reasons) + " 답 대신 관련 조문만 보여 줍니다."],
                     "withheld": out["answer"]}
 
-        # 검사 결과로 답을 막거나 다시 쓰는 방식은 실측에서 정상 답변 29건 중 22건을 막아서 경고만 붙이는 방식으로 되돌렸다.
-        # 검사 모델이 "맞습니다. …" 같은 결론 문장과 맞는 문장까지 근거 밖으로 자주 표시한다 (정밀도 낮음).
-        out["warnings"] = out["warnings"] + _verify_warnings(unsupported, verify_ok)
         # 질문의 핵심 말이 근거에 없는데 답이 그 말로 답했으면 주제가 바뀌었을 수 있다 (예: 질문 계약보증금, 근거 임차보증금).
         out["warnings"] = out["warnings"] + [f'질문의 "{t}"이(가) 근거 본문에 없음: 비슷한 다른 항목으로 답했을 수 있음' for t in missing]
 
@@ -247,19 +229,10 @@ class Assistant:
             out["warnings"] = out["warnings"] + ["충돌 확인 실패: 검사 모델 응답을 해석하지 못해 확인을 건너뛰었습니다."]
         pairs = [p for p in pairs if not _same_article(entries[p[0] - 1], entries[p[1] - 1])]
         conflicts = [{"pair": (a, b), "items": (entries[a - 1], entries[b - 1])} for a, b in pairs]
-        result = {**base, **out, "conflicts": conflicts, "unsupported": unsupported}
-        if verify_job:
-            result["pending_verify"] = verify_job
+        result = {**base, **out, "conflicts": conflicts}
         if gap_job:
             result["pending_gap"] = gap_job
         return result
-
-
-def _verify_warnings(unsupported, verify_ok):
-    """문장 근거 검사 결과를 경고 문장으로. 검사 실패(응답 해석 못 함)와 통과(빈 목록)를 구분한다."""
-    if not verify_ok:
-        return ["문장 근거 검사 실패: 검사 모델 응답을 해석하지 못해 확인을 건너뛰었습니다."]
-    return [f"근거와 맞지 않을 수 있음: {s}" for s in unsupported]
 
 
 def _same_article(a, b):

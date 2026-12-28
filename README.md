@@ -152,7 +152,7 @@
 
 - **질문·조문 임베딩** — Qwen3-Embedding-4B (Ollama)
 - **검색 후보 재정렬** — Qwen3-Reranker-4B (로컬)
-- **후속 질문 해석·답변 생성·근거 검증** — gpt-6-luna (OpenAI API, 기본값)
+- **후속 질문 해석·답변 생성·규정 충돌 확인** — gpt-6-luna (OpenAI API, 기본값)
 
 **개정 영향 분석**
 

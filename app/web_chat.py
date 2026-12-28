@@ -1,11 +1,8 @@
 """웹 채팅은 CLI와 같은 검색 설정과 답변 파이프라인을 사용한다.
 모델: 환경변수 CHAT_MODEL (기본 OPENAI_MODEL). 「gpt-」로 시작하면 API(.env의 OPENAI_API_KEY), 아니면 로컬 Ollama
 (예: qwen3.5:9b — 문맥 16k, think 끔, temperature 0). 폐쇄망 운영은 로컬 모델로 되돌린다.
-문장 근거 검사(Generator.verify)·충돌 확인(Generator.conflicts):
-  - API 모델: 켬. 실험(리포트 59)의 답변 · 근거 검사를 둘 다 luna로 잰 구성과 같게
-  - 로컬 모델(LOCAL_FAST): 끔. 9B·30B 모두 맞는 문장까지 거의 전부 「근거와 맞지 않을 수 있음」으로 표시해(261013 실측,
-    out/llm_compare) 경고가 의미가 없고 느려진다. CHAT_FULL_CHECKS=1이면 로컬에서도 켬.
-    숫자·구분 모순 검사(코드)와 빠진 핵심어 검사는 늘 그대로 둔다.
+문장별 LLM 근거 검사는 사용하지 않는다. 숫자·구분·핵심어 검사는 유지한다.
+규정 충돌 확인은 API 모델과 CHAT_FULL_CHECKS=1인 로컬 모델에서 실행한다.
 GPU 하나를 검색 모델과 같이 쓰므로 질문은 한 번에 하나씩(lock) 처리한다.
 """
 
@@ -80,9 +77,6 @@ def _load():
             def _ask_stream(self, system, user, on_token):
                 return _request_answer(system, user, on_token=on_token)
 
-            def verify(self, question, answer, entries):
-                return ([], True) if LOCAL_FAST else super().verify(question, answer, entries)
-
             def conflicts(self, question, entries):
                 return ([], True) if LOCAL_FAST else super().conflicts(question, entries)
 
@@ -108,7 +102,7 @@ def warmup() -> None:
 
 def status() -> dict:
     return {"model": MODEL, "ready": _state["assistant"] is not None, "loading": _state["loading"], "error": _state["error"],
-            "checks": "숫자·구분·핵심어 검사 (문장 근거·충돌 확인은 로컬 모드에서 끔)" if LOCAL_FAST else "전체 검사",
+            "checks": "숫자·구분·핵심어 검사" if LOCAL_FAST else "숫자·구분·핵심어 검사 및 규정 충돌 확인",
             "retrieval": _retrieval()}
 
 

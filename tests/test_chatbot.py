@@ -79,3 +79,33 @@ def test_baseline_prepares_client_without_model_warmup(monkeypatch):
     web_chat._load()
     assert web_chat._state["assistant"] is bot
     assert calls == ["gpt-test"]
+
+
+def test_skip_sentence_verifier_but_keep_other_guards(monkeypatch):
+    from unittest.mock import Mock
+    from src.answer import pipeline
+
+    entry = {"문서명": "지침", "조문상태": "현행", "article": "제4조", "body": "식대 9,000원 이내"}
+    searcher = SimpleNamespace(assemble=lambda _: {"groups": [{"items": [entry]}]},
+                               kiwi=None, last_hint=None, close=lambda: None)
+    monkeypatch.setattr(pipeline, "Searcher", lambda: searcher)
+    monkeypatch.setattr(pipeline, "GAP_CHECK", False)
+    monkeypatch.setattr(pipeline, "missing_terms", lambda *_: ["확인용"])
+    for parallel in (False, True):
+        monkeypatch.setattr(pipeline, "FAST_PIPELINE", parallel)
+        generator = Mock()
+        generator.conflicts.return_value = ([], True)
+        generator.verify.side_effect = AssertionError("unexpected sentence verification")
+        bot = pipeline.Assistant(scope_filter=False, use_glossary=False, generator_factory=lambda: generator)
+        monkeypatch.setattr(bot, "_retrieve", lambda *_: [entry])
+        try:
+            generator.answer.return_value = {"answer": "식대 9,000원 이내[1]", "cited": [1], "warnings": []}
+            result = bot.ask("식대는?")
+            assert result["mode"] == "answer"
+            assert any("확인용" in warning for warning in result["warnings"])
+            generator.conflicts.assert_called_once()
+            generator.answer.return_value = {"answer": "식대 20,000원[1]", "cited": [1], "warnings": []}
+            assert bot.ask("식대는?")["mode"] == "partial"
+        finally:
+            bot.close()
+        generator.verify.assert_not_called()
