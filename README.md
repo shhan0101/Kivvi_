@@ -240,8 +240,6 @@ erDiagram
     }
 ```
 
-온톨로지 스키마, 평가셋, 성능 결과는 [온톨로지와 평가셋 상세](https://github.com/9abin/rag-project/blob/4138189fd3fe39097470f4a4058ed24d5c827f87/docs/온톨로지와_평가셋.md)에 있습니다.
-
 </br>
 
 ## 🔎 기술 스택
@@ -352,8 +350,6 @@ Kivvi/
 ├── LOCAL_RUN.md                  # 로컬 실행 안내
 └── pyproject.toml                # 의존성 (uv)
 ```
-
-현재 설명 문서: [전처리 규칙](https://github.com/9abin/rag-project/blob/4138189fd3fe39097470f4a4058ed24d5c827f87/docs/전처리_규칙.md) · [검색 설계](https://github.com/9abin/rag-project/blob/4138189fd3fe39097470f4a4058ed24d5c827f87/docs/검색_설계.md) · [답변 설계](https://github.com/9abin/rag-project/blob/4138189fd3fe39097470f4a4058ed24d5c827f87/docs/답변_설계.md) · [질의 흐름](https://github.com/9abin/rag-project/blob/4138189fd3fe39097470f4a4058ed24d5c827f87/docs/질의_흐름.md) · [충돌 정의](https://github.com/9abin/rag-project/blob/4138189fd3fe39097470f4a4058ed24d5c827f87/docs/06-conflict-definition.md) · [용어집](https://github.com/9abin/rag-project/blob/4138189fd3fe39097470f4a4058ed24d5c827f87/docs/04-glossary.md) · [DB 설정](https://github.com/9abin/rag-project/blob/4138189fd3fe39097470f4a4058ed24d5c827f87/docs/DB_설정.md)
 
 </br>
 
